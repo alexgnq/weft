@@ -1,0 +1,7 @@
+{
+  "name": "rex-orchestrator",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test tests/*.mjs && luajit tests/lua_harness.lua" },
+  "engines": { "node": ">=22" }
+}
