@@ -302,3 +302,11 @@ test("statusReports: a PR on two sessions' boards is one record", () => {
   const { out } = statusReports(null, s);
   assert.equal(out.filter((o) => o.includes("id=pr/acme/billing-api/467")).length, 1);
 });
+
+test("this-session scope says how many other sessions have agents", () => {
+  const snap = demoSnapshot(NOW);
+  const { lines } = render(snap, { width: 80, scope: "session", now: NOW });
+  const others = snap.sessions.filter((s) => s.id !== snap.self && s.groups.length).length;
+  assert.ok(others > 0);
+  assert.match(plain(lines[0]), new RegExp(`this session · ${others} more \\(s\\)`));
+});

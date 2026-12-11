@@ -280,11 +280,16 @@ local function outbox_file(text)
   return file
 end
 
+-- The first item is what Return picks: the PR's own agent, or, when it isn't running, an item
+-- that sends nothing, so a quick Return never reaches another agent.
 local function recipient_items(to)
   local items = {}
+  if not (to[1] and to[1].owner) then
+    items[1] = { id = "none", title = "Nobody yet", subtitle = "The PR's agent isn't running: pick one below", icon = "person" }
+  end
   for i, t in ipairs(to) do
     local sub = t.app or ""
-    if i == 1 then sub = sub == "" and "the PR's agent" or (sub .. " · the PR's agent") end
+    if t.owner then sub = sub == "" and "the PR's agent" or (sub .. " · the PR's agent") end
     items[#items + 1] = { id = "to:" .. i, title = t.name or t.block, subtitle = sub, icon = "person" }
   end
   return items
@@ -356,11 +361,12 @@ local function send_flow(ctx, kind, url)
       confirm = "Edit",
       items = recipient_items(to),
     })
-    if not again then return nil end
+    if not again or again == "none" then return nil end
     local target = to[tonumber(again:match("^to:(%d+)$"))]
     return edit_then_send(ctx, outbox_file(text), target)
   end
 
+  if choice == "none" then return nil end
   local target = to[tonumber(choice:match("^to:(%d+)$"))]
   local file = outbox_file(text)
   local ok, err = pcall(cli, "send", target.block, file) -- no prompt inside, so pcall is fine

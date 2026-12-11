@@ -282,16 +282,22 @@ test("a job log's redirect is followed without the token", async () => {
   assert.equal(calls[1].auth, undefined);
 });
 
-test("rex.js sends input as one `rex do` with the parts on stdin, never starting a server", async () => {
+test("rex.js presses keys one send-key each and pastes with block.event, never starting a server", async () => {
   const calls = [];
-  const exec = async (bin, args, opts) => { calls.push({ bin, args, input: opts?.input }); return { code: 0, stdout: "null\n", stderr: "" }; };
+  const exec = async (bin, args, opts) => { calls.push({ bin, args, input: opts?.input }); return { code: 0, stdout: "true\n", stderr: "" }; };
   const rex = createRex({ bin: "/bin/rex", exec });
   await rex.keys(S1, "block:a", ["down", "enter"]);
-  await rex.say(S1, "block:a", "fix it");
+  assert.deepEqual(calls.map((c) => c.args), [
+    ["--autostart=false", "send-key", "-s", S1, "-b", "block:a", "down"],
+    ["--autostart=false", "send-key", "-s", S1, "-b", "block:a", "enter"],
+  ]);
+  calls.length = 0;
+  await rex.say(S1, "block:a", "fix it\nthen push");
   assert.deepEqual(calls[0].args.slice(0, 4), ["--autostart=false", "do", "-s", S1]);
-  assert.deepEqual(JSON.parse(calls[0].input), { block: "block:a", parts: [{ key: "down" }, { key: "enter" }] });
-  assert.deepEqual(JSON.parse(calls[1].input).parts, [{ paste: "fix it" }, { key: "enter" }]);
-  assert.equal(rex.stats.processes, 2);
+  assert.match(calls[0].args.join(" "), /block\.event/);
+  assert.deepEqual(JSON.parse(calls[0].input), { session: S1, block: "block:a", text: "fix it\nthen push" });
+  assert.deepEqual(calls[1].args.slice(-1), ["enter"]);
+  assert.equal(rex.stats.processes, 4);
   const failing = createRex({ bin: "/bin/rex", exec: async () => ({ code: 1, stdout: "", stderr: "Error: no such block\nmore" }) });
   await assert.rejects(failing.capture("block:x", 10), /no such block/);
 });

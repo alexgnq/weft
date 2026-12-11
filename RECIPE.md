@@ -16,7 +16,7 @@ Rex does have:
 | `notify`, Dock badge | **Program status (OSC 7501)** from the board pane, app `rex-orchestrator`: a PR in Needs you is a `blocked` record (no `kind`: none fits a CI failure), a Ready PR a `done` record, id `pr/<owner>/<repo>/<n>`, under a root `idle` record whose msg counts them ("1 PR needs you · 1 ready to merge"). Only changes are written; the board clears all its records on start and on exit. They show in Rex's Activity sidebar and notifications |
 | `agents()` status and `since` | Rex's own program status records (`claude-code`, `codex`, …: `working`, `blocked`, `done`, `idle`, `error`, `msg`, `updated_at`) |
 | `terminalRows` / `hc read` | `rex capture` (whole scrollback, unwrapped) |
-| `hc send`, `hc keys` | terminal `input` (`paste` + `key` parts, one write) |
+| `hc send`, `hc keys` | a `paste` event (`block.event`: bracketed when the agent asks, so newlines don't submit), and `rex send-key` once per key, 50 ms apart |
 | Herdr space | Rex session |
 
 ## Parts
@@ -106,7 +106,7 @@ Each command prints JSON on stdout and exits 0, or prints `{ "error": "..." }` a
 | `question <block>` | `{ block, session, name, app, msg, screen, options: [{ n, label, selected }] }`: the agent's screen end and numbered choices (`rounds.js`). |
 | `answer <block> <n>` | Sends the keys that pick choice `n` (`optionKeys`). |
 | `say <block> <text>` | Pastes text and presses Enter. |
-| `ci <url>` | `{ text, to: [{ block, name, app }] }`: the CI failure message and who could get it, the PR's group first. |
+| `ci <url>` | `{ text, to: [{ block, name, app, owner? }] }`: the CI failure message and who could get it, the PR's group first; `owner: true` only on the PR's own agent while it runs. |
 | `threads <url>` | The same for unresolved review threads. |
 | `send <block> <file> [--force]` | Pastes the file's text and presses Enter. Refuses an agent that is `blocked` (it would answer its dialog) unless `--force`. |
 | `hide <session> <url>`, `unhide <session>` | Edits `hidden.json`. |
@@ -146,14 +146,24 @@ agent only after the person picks something.
 - Empty Lua tables come back from `rex do --json` as `{}`, not `[]`.
 - `rex.log` does nothing in config actions: they report failures with `error(msg, 0)`, which also
   makes `rex do` exit 1. Prompts don't work inside `pcall`.
+- This Rex has no terminal `input` method (the docs list one): keys and pastes go through
+  `rex send-key` and `block.event`.
+- Rex shows one column fewer than a pane reports: the board draws one column narrower.
+- In the Send prompt Return picks the first item: it is the PR's own agent, or "Nobody yet" when
+  that agent isn't running, never another agent.
+- In "this session" the header counts the other sessions with agents (`· 2 more (s)`).
 - `cmd+k` is Rex's Change Session; the PR list is `alt+cmd+k`.
 - A plain shell has no status records, so its read bookmark never moves: it is read once, and a
   `gh pr create` there later isn't found until the board restarts.
 - An agent on the alternate screen gives `rex capture` only its screen; Herdr's once-a-minute peek
   at screen-only agents isn't ported.
 
+## Tried live
+
+Opening the board, finding an agent and its PR, Answer (keys), say and a multi-line send (one
+paste, one submit), and Send CI failure from the palette.
+
 ## Not yet tried live
 
-Writing to a block (`answer`, `say`, `send`, `focus`), `rex do <action>` from the board pane
-opening its prompt in the app, the status records in the Activity sidebar, the board split, and
-"Edit first…".
+`focus`, `rex do <action>` started from the board pane's keys, how the status records look in the
+Activity sidebar, and "Edit first…".

@@ -75,7 +75,8 @@ export function recipients(snapshot, url) {
   const home = sessions.find((s) => s.groups.some((g) => g.prs.some((p) => p.url === url)));
   if (!home) return sessions.flatMap((s) => s.groups.filter(live).map(to));
   const owner = home.groups.find((g) => g.prs.some((p) => p.url === url));
-  return [owner, ...home.groups.filter((g) => g !== owner)].filter(live).map(to);
+  // `owner` marks the PR's own agent, only while it runs: the prompt preselects nobody else.
+  return [owner, ...home.groups.filter((g) => g !== owner)].filter(live).map((g) => (g === owner ? { ...to(g), owner: true } : to(g)));
 }
 
 const USAGE = "Usage: cli.js snapshot | question <block> | answer <block> <n> | say <block> <text> | ci <url> | threads <url> | send <block> <file> | hide <session> <url> | unhide <session> | focus <block>";

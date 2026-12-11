@@ -8,12 +8,13 @@ export const MAX_MESSAGE = 16000;
 
 const clip = (s, n) => (s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`);
 const STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
+const COLOUR = /\x1b\[[0-9;]*m/g;
 const FAILURE = /\b(FAIL|FAILED|ERROR|Error|error|panic|Traceback|AssertionError|failed)\b|✗|^##\[error\]/;
 
 // The part of a GitHub Actions job log that explains the failure: the step that ended in the last
-// ##[error], without timestamps, cut to its last lines (keeping earlier FAIL/error lines too).
+// ##[error], without timestamps or colour codes, cut to its last lines (keeping earlier FAIL/error lines too).
 export function failureExcerpt(log) {
-  const lines = String(log ?? "").split(/\r?\n/).map((l) => l.replace(STAMP, ""));
+  const lines = String(log ?? "").split(/\r?\n/).map((l) => l.replace(STAMP, "").replace(COLOUR, ""));
   let end = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (lines[i].startsWith("##[error]")) { end = i; break; }
   if (end < 0) end = lines.length - 1;

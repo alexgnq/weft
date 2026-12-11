@@ -113,11 +113,15 @@ export function createRex({ bin = findBin(), exec = run, stats = { processes: 0 
     const out = await rex(["do", ...(session ? ["-s", session] : []), "-e", code, ...(args ? ["--args", "-"] : []), "--json"], { input: args ? JSON.stringify(args) : undefined });
     return out.trim() ? JSON.parse(out) : null;
   };
-  // Sends input parts ({ paste } / { text } / { key }) to a terminal in one write.
-  const input = (session, block, parts) => lua(
-    `return rex.block.call("${TERMINAL}", "input", { block_id = rex.args.block, parts = rex.args.parts })`,
-    { session, args: { block, parts } });
-
+  // Presses keys with `rex send-key`, which encodes each for the terminal's current modes: one
+  // process per key, 50 ms apart, as agents that read a whole chunk as one key see "down down enter"
+  // in one write as nothing they know.
+  const keys = async (session, block, list) => {
+    for (const [i, key] of list.entries()) {
+      if (i) await new Promise((r) => setTimeout(r, 50));
+      await rex(["send-key", "-s", session, "-b", block, key]);
+    }
+  };
   return {
     stats,
     bin,
@@ -131,10 +135,18 @@ export function createRex({ bin = findBin(), exec = run, stats = { processes: 0 
       const all = text.replace(/\n+$/, "").split("\n");
       return all.slice(-lines).join("\n");
     },
-    input,
-    // Pastes text and presses Enter, as one write.
-    say: (session, block, text) => input(session, block, [{ paste: String(text) }, { key: "enter" }]),
-    keys: (session, block, keys) => input(session, block, keys.map((key) => ({ key }))),
+    // Pastes text as one paste (bracketed when the program asks for it, so newlines don't submit),
+    // then presses Enter.
+    async say(session, block, text) {
+      await lua(`
+        local _, err = rex.call("block.event", { session_id = rex.args.session, block_id = rex.args.block,
+          event = { type = "paste", payload = { text = rex.args.text } } })
+        if err ~= nil then error(err, 0) end
+        return true`, { session, args: { session, block, text: String(text) } });
+      await new Promise((r) => setTimeout(r, 50));
+      await keys(session, block, ["enter"]);
+    },
+    keys,
     // Focuses the block (its window becomes the active one) and asks the Rex app to show its session.
     focus: (session, block, window, client = process.env.REX_CLIENT) => lua(`
       local a = rex.args

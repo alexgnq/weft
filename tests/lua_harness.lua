@@ -136,11 +136,11 @@ local QUESTION = [[{ "name": "Fix the billing export", "app": "claude-code", "ms
                { "n": 3, "label": "No", "selected": false } ] }]]
 
 local CI = [[{ "text": "PR acme/billing-api#467 at 3f2c1a0\nFailed: test (ubuntu)\n\nexpected 1.25, got 1.2\n\nFind the cause, fix it, and push.",
-  "to": [ { "block": "block:01a2", "name": "Fix the billing export", "app": "claude-code" },
+  "to": [ { "block": "block:01a2", "name": "Fix the billing export", "app": "claude-code", "owner": true },
           { "block": "block:01b3", "name": "Review billing", "app": "codex" } ] }]]
 
 local THREADS = [[{ "text": "PR acme/billing-api#467: 2 unresolved threads\napi.ts:42 octo: rounding?",
-  "to": [ { "block": "block:01a2", "name": "Fix the billing export", "app": "claude-code" } ] }]]
+  "to": [ { "block": "block:01a2", "name": "Fix the billing export", "app": "claude-code", "owner": true } ] }]]
 
 -- The stubbed rex --------------------------------------------------------------------------------
 
@@ -494,6 +494,20 @@ case("ci: no url picks among failing PRs, then sends the file to the PR's agent"
   eq(S.cli[3][3]:sub(1, #outbox), outbox, "file in the orchestrator folder")
   eq(io.open(S.cli[3][3], "r"), nil, "file removed")
   eq(res.name, "Review billing")
+end)
+
+case("ci: when the PR's agent isn't running, Return picks nobody and nothing is sent", function()
+  setup()
+  S.out.ci = { 0, [[{ "text": "CI failed on acme/billing-api#467", "to": [ { "block": "block:01b3", "name": "Review billing", "app": "codex" } ] }]] }
+  S.answers = { function(spec)
+    eq(spec.items[1].id, "none")
+    eq(spec.items[2].subtitle, "codex")
+    return "none"
+  end }
+  local ok, res = run("orchestrator_ci", { url = "https://github.com/acme/billing-api/pull/467" })
+  assert(ok, res)
+  eq(res, nil)
+  for _, c in ipairs(S.cli) do assert(c[1] ~= "send", "nothing sent") end
 end)
 
 case("threads: url arg, Edit first opens the editor layer", function()

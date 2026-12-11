@@ -97,7 +97,8 @@ async function main() {
     const now = Date.now();
     if (ui.flash && now > ui.flashUntil) ui.flash = null;
     const view = render(snapshot, {
-      width: out.columns || 50, height: out.rows || 24, mode: ui.mode, scope: ui.scope,
+      // One column short: Rex shows one column fewer than the pane reports, which cut the last character.
+      width: Math.max(20, (out.columns || 50) - 1), height: out.rows || 24, mode: ui.mode, scope: ui.scope,
       selected: ui.selected, scroll: ui.scroll, now, flash: ui.flash, error: ui.error,
     });
     ui.items = view.items;

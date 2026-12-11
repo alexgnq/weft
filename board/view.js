@@ -324,7 +324,9 @@ export function render(snapshot, opts = {}) {
   // Header: the title, what needs you, the scope; for the kanban the column titles and counts.
   const n = needsYou(sessions);
   const left = `${paint("Board", "bold")}${n ? `  ${paint(`${n} need${n === 1 ? "s" : ""} you`, "yellow")}` : ""}`;
-  const where = scope === "session" ? "this session" : mode === "kanban" ? plural(sessions.length, "session") : "all sessions";
+  // In "this session", say how many other sessions have agents, so they're never hidden silently.
+  const others = scope === "session" ? (snapshot?.sessions ?? []).filter((s) => !sessions.includes(s) && (s.groups ?? []).length).length : 0;
+  const where = scope === "session" ? `this session${others ? ` · ${others} more (s)` : ""}` : mode === "kanban" ? plural(sessions.length, "session") : "all sessions";
   const right = error ? paint(`✗ ${safe(error)}`, "red") : paint(where, "dim");
   const head = [spread(left, right, CW)];
 

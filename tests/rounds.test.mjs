@@ -90,3 +90,8 @@ test("screenTail unboxes Copilot's dialog so the question and its choices show",
   assert.ok(!/[│╭╰─]/.test(tail));
   assert.deepEqual(parseOptions(tail).map((o) => [o.n, o.selected]), [[1, true], [2, false], [3, false]]);
 });
+
+test("failureExcerpt drops the log's colour codes", () => {
+  const log = "2026-12-01T10:00:00.0Z ##[group]Run make test\n\x1b[36;1mmake test\x1b[0m\n##[error]Process completed with exit code 1.";
+  assert.equal(failureExcerpt(log), "##[group]Run make test\nmake test\n##[error]Process completed with exit code 1.");
+});
