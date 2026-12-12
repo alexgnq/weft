@@ -180,11 +180,8 @@ impl Graphics {
         self.cached(format!("w:{cols}:{rows}:{data:?}"), cols, rows, |w, h| render_weave(w, h, data))
     }
 
-    /// A right-anchored state interval, or a full interval with activity marks.
-    pub fn ribbon(&mut self, cols: u16, start: u16, marks: &[u16], color: Color) -> u32 {
-        self.cached(format!("t:{cols}:{start}:{marks:?}:{color}"), cols, 1, |w, h| {
-            let Color::Rgb(r, g, b) = color else { unreachable!() };
-            let ink = [r, g, b].map(|c| c as f32 / 255.);
+    pub fn timeline(&mut self, cols: u16, marks: &[u16]) -> u32 {
+        self.cached(format!("t:{cols}:{marks:?}"), cols, 1, |w, h| {
             let step = w as f32 / cols as f32;
             let mut ticks = vec![false; cols as usize];
             for &mark in marks {
@@ -193,10 +190,9 @@ impl Graphics {
             supersample(w, h, |x, y| {
                 let col = (x / step) as u16;
                 let d = (y - h as f32 * 0.5).abs();
-                let active = col >= start;
                 let dot = ticks[col as usize];
-                let radius = if dot { 0.33 } else if active { 0.12 } else { 0.045 };
-                let c = if active { mix_rgb(TRACK, ink, 0.4 + 0.6 * x / w as f32) } else { TRACK };
+                let radius = if dot { 0.33 } else { 0.12 };
+                let c = mix_rgb(TRACK, MINT, 0.4 + 0.6 * x / w as f32);
                 let dx = (x % step) - step * 0.5;
                 let distance = if dot && d > h as f32 * 0.12 { dx.hypot(d) } else { d };
                 [c[0], c[1], c[2], (radius * h as f32 - distance + 0.5).clamp(0., 1.)]

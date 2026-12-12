@@ -8,8 +8,8 @@ to merge.
 lower one for CI. A green check and a pending decision can appear together. The strands meet
 at Ready. Press Space for the activity timeline, agent messages and findings.
 
-**Agents** groups the panes by Rex session. Each bar shows how long the agent has been in
-its current state, up to an hour. Agents waiting for an answer come first. Press `a` to
+**Agents** groups the panes by Rex session. The time beside each status tells you how long
+the agent has been in that state. Agents waiting for an answer come first. Press `a` to
 answer without switching panes. Rex's sidebar also shows how many things need you.
 
 **Issues** lists the GitHub issues from your searches. Press Enter to draft a change from one.

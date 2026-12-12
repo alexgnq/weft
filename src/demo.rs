@@ -303,7 +303,7 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     let shots: Vec<(&str, u16, u16, Vec<crossterm::event::KeyCode>)> = vec![
         ("missions", 150, 40, vec![]),
         ("verdicts", 150, 40, vec![Char('f')]),
-        ("agents", 150, 40, vec![Char('2')]),
+        ("agents", 140, 40, vec![Char('2')]),
         ("question", 150, 40, vec![]),
         ("triage", 150, 40, vec![Char('3')]),
         ("new-mission", 140, 40, vec![Char('3'), Enter]),

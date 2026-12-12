@@ -1174,7 +1174,7 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
             lines.push(Line::raw(""));
             lines.push(section_heading("Activity", Some(dim(format!("{} events · {} min", marks.len(), (last - first) / 60_000))), w, BG_SURFACE));
             if let Some(g) = &mut app.graphics {
-                let id = g.ribbon(cols, 0, &marks, ACCENT);
+                let id = g.timeline(cols, &marks);
                 gfx_slots.push((lines.len(), 0, cols, id, BG_SURFACE));
                 lines.push(Line::raw(""));
             } else {
@@ -1350,7 +1350,7 @@ fn wrap(s: &str, w: usize) -> Vec<String> {
     out
 }
 
-fn agent_detail(f: &mut Frame, app: &mut App, area: Rect) {
+fn agent_detail(f: &mut Frame, app: &App, area: Rect) {
     let Some(g) = app.group().cloned() else {
         return empty(
             f,
@@ -1976,6 +1976,29 @@ mod tests {
         app.on_key(KeyEvent::from(KeyCode::Tab));
         app.on_key(KeyEvent::new(KeyCode::Char('u'), crossterm::event::KeyModifiers::CONTROL));
         assert!(screen(&mut app, 100, 30).contains("Original issue #481"));
+    }
+
+    #[test]
+    fn agent_grid_balances_each_session_and_keeps_its_history_in_the_heading() {
+        let mut app = demo();
+        app.view = crate::demo::view();
+        app.on_key(KeyEvent::from(KeyCode::Char('2')));
+        for (w, h) in [(100, 30), (140, 40)] {
+            let wall = screen(&mut app, w, h);
+            let lines: Vec<_> = wall.lines().collect();
+            let right_col = |left: &str, right: &str| {
+                let row = lines.iter().find(|l| l.contains(left) && l.contains(right)).unwrap();
+                row.split_once(right).unwrap().0.width()
+            };
+            assert_eq!(right_col("Fix export", "Retry webhook"), right_col("Review: usage", "Usage alerts per plan"));
+            assert!(lines.iter().any(|l| l.contains("BILLING") && l.contains("2 merged or closed earlier")));
+            let web = lines.iter().position(|l| l.trim_start().starts_with("WEB ")).unwrap();
+            assert!(lines[web - 1].is_empty());
+            assert!(lines[web + 1].contains("copilot") && lines[web + 1].width() > w as usize - 5);
+        }
+        app.on_key(KeyEvent::from(KeyCode::End));
+        let scrolled = screen(&mut app, 100, 18);
+        assert!(scrolled.contains("WEB ") && scrolled.contains("└─ #1204"));
     }
 
     #[test]

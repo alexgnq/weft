@@ -43,9 +43,10 @@ All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
   The text shows the repo, PR, CI, stage and next action or working agent. Detail shows the
   branch, agents and messages, worktree, brief, exact finding counts, decisions and log.
   The activity timeline places log entries by timestamp between the first and last event.
-- **Agents** groups tiles by session, this session first. Agents that ask come first, longest
-  wait first. Each tile shows the time in its current state on a shared one-hour scale, the
-  latest message and selectable PRs. Navigation visits an agent then its PRs before the next tile.
+- **Agents** balances each session's tiles across full rows, this session first. The heading
+  includes the count of older merged or closed PRs. Agents that ask come first, longest wait
+  first. Each tile shows elapsed time beside the status, the latest message or branch and
+  selectable PRs. Navigation visits an agent then its PRs before the next tile.
 - **Issues**: issues from settings' `triage` searches, loaded when the view first opens and with `R`
   (refresh).
 

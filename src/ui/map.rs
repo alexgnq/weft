@@ -230,143 +230,119 @@ pub(super) fn changes(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn duration(f: &mut Frame, graphics: &mut Option<graphics::Graphics>, r: Rect, since: i64, status: &str, bg: Color) {
-    let color = match status {
-        "blocked" => AMBER,
-        "working" => CYAN,
-        "error" => RED,
-        "done" => ACCENT,
-        _ => DIM,
-    };
-    let elapsed = now_ms().saturating_sub(since).clamp(0, 3_600_000);
-    let start = r.width - ((elapsed * i64::from(r.width) + 3_599_999) / 3_600_000) as u16;
-    if let Some(g) = graphics {
-        let id = g.ribbon(r.width, start, &[], color);
-        graphics::place(f.buffer_mut(), r, id, bg);
-    } else {
-        f.render_widget(
-            Line::from(vec![
-                Span::styled("─".repeat(start as usize), Style::new().fg(BORDER)),
-                Span::styled("━".repeat((r.width - start) as usize), Style::new().fg(color)),
-            ]),
-            r,
-        );
-    }
-}
-
 /// Pack a session's agents across the screen. PRs remain individually selectable
 /// and follow their owner in keyboard order, even when a tile has to scroll.
-pub(super) fn agents(f: &mut Frame, app: &mut App, area: Rect) {
-    let cols = (area.width / 46).clamp(1, 4) as usize;
+pub(super) fn agents(f: &mut Frame, app: &App, area: Rect) {
+    let max_cols = (area.width / 46).clamp(1, 4) as usize;
     let rows = app.agent_rows();
     let selected = rows.iter().enumerate().filter(|(_, r)| r.selectable()).nth(app.selected_index()).unwrap().0;
-    let mut bands: Vec<Vec<std::ops::Range<usize>>> = Vec::new();
+    let mut bands = Vec::new();
+    let mut heights = Vec::new();
+    let mut heading = 0;
     let mut i = 0;
     while i < rows.len() {
-        let mut band = Vec::new();
-        if matches!(rows[i], Row::Agent(..)) {
-            while band.len() < cols && matches!(rows.get(i), Some(Row::Agent(..))) {
-                let start = i;
-                i += 1;
-                while matches!(rows.get(i), Some(Row::Card(..))) {
-                    i += 1;
-                }
-                band.push(start..i);
+        let Row::Agent(si, gi) = rows[i] else {
+            if matches!(rows[i], Row::Heading(_)) {
+                heading = i;
             }
-        } else {
-            band.push(i..i + 1);
             i += 1;
-        }
-        bands.push(band);
-    }
-    let current = bands.iter().position(|b| b.iter().any(|tile| tile.contains(&selected))).unwrap();
-    let available = if app.wide { area.height - (area.height / 3).min(13) } else { area.height };
-    let heights: Vec<_> = bands
-        .iter()
-        .map(|b| {
-            if rows[b[0].start].selectable() {
-                (4 + b.iter().map(|tile| tile.len().saturating_sub(1)).max().unwrap_or(0).min(4)) as u16
-            } else {
-                1
+            continue;
+        };
+        // Split four agents 2+2 instead of 3+1, then use the whole width of each row.
+        let remaining = app.view.sessions[si].groups.len() - gi;
+        let cols = remaining.div_ceil(remaining.div_ceil(max_cols));
+        let mut tiles = Vec::with_capacity(cols);
+        let mut cards = 0;
+        for _ in 0..cols {
+            let start = i;
+            i += 1;
+            while matches!(rows.get(i), Some(Row::Card(..))) {
+                i += 1;
             }
-        })
-        .collect();
-    let w = area.width / cols as u16;
+            cards = cards.max(i - start - 1);
+            tiles.push(start..i);
+        }
+        let first = gi == 0;
+        heights.push(4 + cards.min(4) as u16 + u16::from(first));
+        bands.push((heading, first, tiles));
+    }
+    let current = bands.iter().position(|(_, _, tiles)| tiles.iter().any(|t| t.contains(&selected))).unwrap();
+    let available = if app.wide { area.height - (area.height / 3).min(13) } else { area.height };
+    let mut start = offset(&heights, current, available);
+    if !bands[start].1 {
+        start = offset(&heights, current, available - 1);
+    }
     let mut y = area.y;
-    for (idx, band) in bands.iter().enumerate().skip(offset(&heights, current, available)) {
-        let h = heights[idx];
-        if y + h > area.y + available {
+    for (idx, (heading, first, tiles)) in bands.iter().enumerate().skip(start) {
+        let show_heading = *first || idx == start;
+        let h = heights[idx] - u16::from(*first);
+        if y + h + u16::from(show_heading) > area.y + available {
             break;
         }
-        for (col, tile) in band.iter().enumerate() {
-            let x = area.x + col as u16 * w;
-            match &rows[tile.start] {
-                Row::Heading(s) => {
-                    let legend = (idx == 0).then(|| dim("Time in state  ·  last hour  "));
-                    f.render_widget(
-                        section_heading(&format!("  {s}"), legend, area.width as usize, BG_BASE),
-                        Rect::new(x, y, area.width, 1),
-                    );
-                }
-                Row::Note(s) => {
-                    f.render_widget(dim(format!("  {s}")), Rect::new(x, y, area.width, 1));
-                }
-                Row::Agent(si, gi) => {
-                    let group = &app.view.sessions[*si].groups[*gi];
-                    let pane = group.agent.as_ref();
-                    let status =
-                        pane.and_then(|p| p.status.as_deref()).unwrap_or(if group.ended { "ended" } else { "idle" });
-                    let on = tile.contains(&selected);
-                    let bg = if on { BG_SELECTED } else { BG_SURFACE };
-                    let r = Rect::new(x, y, w - 1, h - 1);
-                    f.render_widget(Block::new().style(Style::new().bg(bg)), r);
-                    let mut header = vec![state_glyph(app, Some(status)), soft(format!(" {status}  "))];
-                    if let Some(a) = pane {
-                        header.push(dim(waited(a.since, now_ms())));
-                    }
-                    let provider = group.app.as_deref().unwrap_or("terminal");
-                    let text = vec![
-                        Line::from(header),
-                        Line::from(Span::styled(trunc(&group.name, (w - 5) as usize), Style::new().fg(TEXT).bold())),
-                        Line::from(Span::styled(
-                            trunc(pane.and_then(|p| p.msg.as_deref()).unwrap_or(""), (w - 5) as usize),
-                            Style::new().fg(if status == "blocked" { AMBER } else { DIM }),
-                        )),
-                    ];
-                    let inner = Rect::new(x + 2, y, w - 4, 3);
-                    f.render_widget(Paragraph::new(text), inner);
-                    let provider = trunc(provider, 12);
-                    let brand = Rect::new(r.right() - 2 - provider.width() as u16, y, provider.width() as u16, 1);
-                    f.render_widget(dim(provider), brand);
-                    if app.graphics.is_some() {
-                        let id = AgentKind::from_name(group.app.as_deref()).image_id();
-                        graphics::place(f.buffer_mut(), Rect::new(brand.x - 3, y, 2, 1), id, bg);
-                    }
-                    if let Some(since) = pane.and_then(|p| p.since) {
-                        duration(f, &mut app.graphics, Rect::new(x + 19, y, (w - 37).min(48), 1), since, status, bg);
-                    }
-                    if on {
-                        f.buffer_mut()[(x, y + 1)].set_symbol("▎").set_fg(ACCENT);
-                    }
-                    let skip = if on { (selected - tile.start).saturating_sub((h - 4) as usize) } else { 0 };
-                    for (line, n) in tile.clone().skip(1 + skip).take((h - 4) as usize).enumerate() {
-                        let active = n == selected;
-                        let row_bg = if active { BG_ELEVATED } else { bg };
-                        let card = row_text(
-                            app,
-                            &rows[n],
-                            r.width as usize,
-                            active,
-                            true,
-                            row_bg,
-                            false,
-                            false,
-                            n + 1 == tile.end,
-                        );
-                        f.render_widget(Paragraph::new(card), Rect::new(x, y + 3 + line as u16, r.width, 1));
-                    }
-                }
-                _ => unreachable!(),
+        if show_heading && let Row::Heading(label) = &rows[*heading] {
+            let Row::Agent(si, _) = rows[tiles[0].start] else { unreachable!() };
+            let older = app.view.sessions[si].older;
+            let note = (older > 0).then(|| dim(format!("{older} merged or closed earlier  ")));
+            let title = trunc(label, area.width as usize - note.as_ref().map_or(4, |n| n.width() + 4));
+            f.render_widget(
+                section_heading(&format!("  {title}"), note, area.width as usize, BG_BASE),
+                Rect::new(area.x, y, area.width, 1),
+            );
+            y += 1;
+        }
+        let widths = Layout::horizontal(vec![Constraint::Fill(1); tiles.len()]).spacing(2).split(Rect::new(
+            area.x,
+            y,
+            area.width,
+            h - 1,
+        ));
+        for (tile, &r) in tiles.iter().zip(widths.iter()) {
+            let Row::Agent(si, gi) = rows[tile.start] else { unreachable!() };
+            let group = &app.view.sessions[si].groups[gi];
+            let pane = group.agent.as_ref();
+            let status = pane.and_then(|p| p.status.as_deref()).unwrap_or(if group.ended { "ended" } else { "idle" });
+            let on = tile.contains(&selected);
+            let bg = if on { BG_SELECTED } else { BG_SURFACE };
+            let x = r.x;
+            let w = r.width;
+            f.render_widget(Block::new().style(Style::new().bg(bg)), r);
+            let mut header = vec![state_glyph(app, Some(status)), soft(format!(" {status}"))];
+            if let Some(since) = pane.and_then(|p| p.since) {
+                header.push(dim(format!(" · {}", waited(Some(since), now_ms()))));
+            }
+            let provider = group.app.as_deref().unwrap_or("terminal");
+            let mut text = vec![
+                Line::from(header),
+                Line::from(Span::styled(trunc(&group.name, (w - 4) as usize), Style::new().fg(TEXT).bold())),
+            ];
+            if let Some(msg) = pane.and_then(|p| p.msg.as_deref()).filter(|s| !s.is_empty()) {
+                let color = if status == "blocked" { AMBER } else { DIM };
+                text.push(Line::from(Span::styled(trunc(msg, (w - 4) as usize), Style::new().fg(color))));
+            }
+            if (text.len() < 3 || group.cards.is_empty() && r.height > 3)
+                && let Some(branch) = pane.and_then(|p| p.branch.as_deref())
+            {
+                text.push(Line::from(dim(trunc(&format!("Branch  {branch}"), (w - 4) as usize))));
+            }
+            let inner = Rect::new(x + 2, y, w - 4, r.height);
+            f.render_widget(Paragraph::new(text), inner);
+            let provider = trunc(provider, 12);
+            let brand = Rect::new(r.right() - 2 - provider.width() as u16, y, provider.width() as u16, 1);
+            f.render_widget(dim(provider), brand);
+            if app.graphics.is_some() {
+                let id = AgentKind::from_name(group.app.as_deref()).image_id();
+                graphics::place(f.buffer_mut(), Rect::new(brand.x - 3, y, 2, 1), id, bg);
+            }
+            if on {
+                f.buffer_mut()[(x, y + 1)].set_symbol("▎").set_fg(ACCENT);
+            }
+            let skip = if on { (selected - tile.start).saturating_sub((h - 4) as usize) } else { 0 };
+            for (line, n) in tile.clone().skip(1 + skip).take((h - 4) as usize).enumerate() {
+                let active = n == selected;
+                let row_bg = if active { BG_ELEVATED } else { bg };
+                let card =
+                    row_text(app, &rows[n], r.width as usize, active, true, row_bg, false, false, n + 1 == tile.end);
+                f.render_widget(Paragraph::new(card), Rect::new(x, y + 3 + line as u16, r.width, 1));
             }
         }
         y += h;
