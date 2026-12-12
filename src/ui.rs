@@ -1,27 +1,52 @@
-//! Drawing. Pure functions of `App`: nothing here changes state.
+//! Drawing. Pure functions of `App` (plus lazy Kitty graphics uploads when detected).
 
 use crate::app::{App, Modal, Row, TABS, Tab};
 use crate::board::{Card, Column, waited};
 use crate::engine::{MissionView, now_ms};
+use crate::graphics::{self, AgentKind};
 use crate::mission::Stage;
 use crate::rounds::Verdict;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-pub const ACCENT: Color = Color::Rgb(130, 170, 255);
-pub const AMBER: Color = Color::Rgb(255, 190, 100);
-pub const CYAN: Color = Color::Rgb(110, 210, 230);
-pub const GREEN: Color = Color::Rgb(150, 210, 120);
-pub const RED: Color = Color::Rgb(240, 110, 130);
-pub const PURPLE: Color = Color::Rgb(190, 150, 255);
-pub const DIM: Color = Color::Rgb(115, 122, 155);
-pub const FAINT: Color = Color::Rgb(70, 76, 102);
-pub const TEXT: Color = Color::Rgb(220, 224, 240);
-pub const SEL_BG: Color = Color::Rgb(38, 42, 60);
+// Layered dark surfaces (canvas -> panel -> elevated chrome/modal -> selection)
+pub const BG_BASE: Color = Color::Rgb(15, 17, 23);
+pub const BG_SURFACE: Color = Color::Rgb(21, 24, 33);
+pub const BG_ELEVATED: Color = Color::Rgb(28, 32, 45);
+pub const BG_SELECTED: Color = Color::Rgb(36, 44, 65);
+pub const BG_SELECTED_DIM: Color = Color::Rgb(27, 32, 46);
+pub const BG_SCRIM: Color = Color::Rgb(9, 10, 14);
+pub const KEY_BG: Color = Color::Rgb(36, 42, 60);
+
+// Borders and hairlines
+pub const BORDER: Color = Color::Rgb(42, 48, 66);
+pub const BORDER_FOCUS: Color = Color::Rgb(92, 122, 188);
+pub const BORDER_SUBTLE: Color = Color::Rgb(33, 38, 53);
+
+// Text hierarchy
+pub const TEXT: Color = Color::Rgb(232, 236, 248);
+pub const TEXT_SOFT: Color = Color::Rgb(186, 194, 218);
+pub const DIM: Color = Color::Rgb(126, 136, 166);
+pub const FAINT: Color = Color::Rgb(78, 86, 112);
+
+// Semantic accents and soft tinted badge fills
+pub const ACCENT: Color = Color::Rgb(124, 166, 255);
+pub const ACCENT_BG: Color = Color::Rgb(30, 44, 72);
+pub const AMBER: Color = Color::Rgb(246, 188, 96);
+pub const AMBER_BG: Color = Color::Rgb(54, 42, 24);
+pub const CYAN: Color = Color::Rgb(104, 206, 228);
+pub const CYAN_BG: Color = Color::Rgb(22, 46, 56);
+pub const GREEN: Color = Color::Rgb(130, 214, 144);
+pub const GREEN_BG: Color = Color::Rgb(24, 48, 34);
+pub const RED: Color = Color::Rgb(242, 118, 138);
+pub const RED_BG: Color = Color::Rgb(56, 26, 34);
+pub const PURPLE: Color = Color::Rgb(188, 152, 255);
+pub const PURPLE_BG: Color = Color::Rgb(42, 32, 62);
+pub const NEUTRAL_BG: Color = Color::Rgb(32, 37, 52);
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -29,10 +54,24 @@ fn dim(s: impl Into<String>) -> Span<'static> {
     Span::styled(s.into(), Style::new().fg(DIM))
 }
 
+fn soft(s: impl Into<String>) -> Span<'static> {
+    Span::styled(s.into(), Style::new().fg(TEXT_SOFT))
+}
+
+fn faint(s: impl Into<String>) -> Span<'static> {
+    Span::styled(s.into(), Style::new().fg(FAINT))
+}
+
 /// Cuts `s` to `w` columns, with an ellipsis.
 pub fn trunc(s: &str, w: usize) -> String {
+    if w == 0 {
+        return String::new();
+    }
     if s.width() <= w {
         return s.to_string();
+    }
+    if w == 1 {
+        return "…".into();
     }
     let mut out = String::new();
     let mut used = 0;
@@ -45,6 +84,34 @@ pub fn trunc(s: &str, w: usize) -> String {
         used += cw;
     }
     out + "…"
+}
+
+/// Pads a line of spans to `w` columns with `bg` so row/card highlights have a crisp right edge.
+fn pad_line(mut spans: Vec<Span<'static>>, w: usize, bg: Color) -> Line<'static> {
+    let used: usize = spans.iter().map(|s| s.width()).sum();
+    if used < w {
+        spans.push(Span::styled(" ".repeat(w - used), Style::new().bg(bg)));
+    }
+    Line::from(spans).style(Style::new().bg(bg))
+}
+
+/// Renders a quiet uppercase section heading with a trailing hairline rule.
+fn section_heading(label: &str, right: Option<Span<'static>>, w: usize, bg: Color) -> Line<'static> {
+    let title = label.to_uppercase();
+    let mut spans = vec![Span::styled(title, Style::new().fg(DIM).bold())];
+    let right_w = right.as_ref().map(|s| s.width() + 1).unwrap_or(0);
+    let left_w = spans[0].width();
+    if left_w + right_w + 2 <= w {
+        let rule_w = w - left_w - right_w - 1;
+        spans.push(Span::styled(format!(" {}", "─".repeat(rule_w)), Style::new().fg(BORDER_SUBTLE)));
+    } else if left_w + right_w < w {
+        spans.push(Span::raw(" ".repeat(w - left_w - right_w)));
+    }
+    if let Some(r) = right {
+        spans.push(Span::raw(" "));
+        spans.push(r);
+    }
+    pad_line(spans, w, bg)
 }
 
 fn spinner(app: &App) -> &'static str {
@@ -72,45 +139,67 @@ fn ci_glyph(checks: Option<&str>) -> Span<'static> {
     }
 }
 
-fn stage_color(s: Stage) -> Color {
+fn stage_colors(s: Stage) -> (Color, Color) {
     match s {
-        Stage::Draft | Stage::Closed => DIM,
-        Stage::Building | Stage::Fixing => CYAN,
-        Stage::Review => PURPLE,
-        Stage::Verdicts => AMBER,
-        Stage::Ready | Stage::Merged => GREEN,
+        Stage::Draft | Stage::Closed => (DIM, NEUTRAL_BG),
+        Stage::Building | Stage::Fixing => (CYAN, CYAN_BG),
+        Stage::Review => (PURPLE, PURPLE_BG),
+        Stage::Verdicts => (AMBER, AMBER_BG),
+        Stage::Ready | Stage::Merged => (GREEN, GREEN_BG),
     }
 }
 
-fn chip(label: &str, c: Color) -> Span<'static> {
-    Span::styled(format!(" {label} "), Style::new().fg(Color::Rgb(20, 22, 32)).bg(c).bold())
+fn pill(label: &str, fg: Color, bg: Color) -> Span<'static> {
+    Span::styled(format!(" {label} "), Style::new().fg(fg).bg(bg).bold())
 }
 
-fn column_chip(c: Column, reason: Option<&str>) -> Span<'static> {
+fn stage_pill(s: Stage) -> Span<'static> {
+    let (fg, bg) = stage_colors(s);
+    pill(s.label(), fg, bg)
+}
+
+fn column_pill(c: Column, reason: Option<&str>) -> Span<'static> {
     match c {
-        Column::Needs => Span::styled(format!(" {} ", reason.unwrap_or("Needs you")), Style::new().fg(AMBER).bold()),
-        Column::Review => Span::styled(" In review ", Style::new().fg(PURPLE)),
-        Column::Ready => Span::styled(" Ready ", Style::new().fg(GREEN).bold()),
-        Column::Done => Span::styled(" Merged ", Style::new().fg(DIM)),
+        Column::Needs => pill(reason.unwrap_or("Needs you"), AMBER, AMBER_BG),
+        Column::Review => pill("In review", PURPLE, PURPLE_BG),
+        Column::Ready => pill("Ready", GREEN, GREEN_BG),
+        Column::Done => pill("Merged", DIM, NEUTRAL_BG),
     }
 }
 
-fn panel(title: &str) -> Block<'static> {
-    Block::new()
+fn keycap(k: &str) -> Span<'static> {
+    Span::styled(format!(" {k} "), Style::new().fg(ACCENT).bg(KEY_BG).bold())
+}
+
+fn panel(title: &str, focused: bool, right: Option<Span<'static>>) -> Block<'static> {
+    let border_c = if focused { BORDER_FOCUS } else { BORDER };
+    let title_style = if focused { Style::new().fg(TEXT).bold() } else { Style::new().fg(DIM) };
+    let mut b = Block::new()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(FAINT))
-        .title(Span::styled(format!(" {title} "), Style::new().fg(DIM)))
-        .padding(Padding::horizontal(1))
+        .border_style(Style::new().fg(border_c).bg(BG_SURFACE))
+        .style(Style::new().bg(BG_SURFACE))
+        .title(Line::from(vec![
+            Span::styled(if focused { " ▪ " } else { " " }, Style::new().fg(ACCENT).bg(BG_SURFACE)),
+            Span::styled(format!("{title} "), title_style.bg(BG_SURFACE)),
+        ]))
+        .padding(Padding::horizontal(1));
+    if let Some(r) = right {
+        b = b.title_top(Line::from(vec![Span::styled(" ", Style::new().bg(BG_SURFACE)), r, Span::styled(" ", Style::new().bg(BG_SURFACE))]).right_aligned());
+    }
+    b
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
+    // Paint deepest canvas background first.
+    f.render_widget(Block::new().style(Style::new().bg(BG_BASE)), area);
+
     app.wide = area.width >= 100;
     let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(3), Constraint::Length(1)]).areas(area);
     header(f, app, head);
     if app.wide {
-        let [l, r] = Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)]).areas(body);
+        let [l, _gap, r] = Layout::horizontal([Constraint::Percentage(45), Constraint::Length(1), Constraint::Min(30)]).areas(body);
         list(f, app, l);
         detail(f, app, r);
     } else if app.detail {
@@ -124,12 +213,34 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn header(f: &mut Frame, app: &App, area: Rect) {
+fn header(f: &mut Frame, app: &mut App, area: Rect) {
     let v = &app.view;
     let agents: usize = v.sessions.iter().map(|s| s.groups.iter().filter(|g| g.agent.is_some()).count()).sum();
     let missions = v.missions.iter().filter(|m| !m.m.closed_out).count();
     let counts = [missions, agents, v.issues.len()];
-    let mut spans = vec![Span::styled(" ◆ ", Style::new().fg(ACCENT).bold()), Span::styled("Mission control  ", Style::new().fg(TEXT).bold())];
+
+    let w = area.width as usize;
+    let compact = w < 88;
+    let has_gfx = app.graphics.is_some();
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    // Brand mark (2-cell slot for Kitty logo or crisp Unicode diamond)
+    spans.push(Span::styled(" ", Style::new().bg(BG_ELEVATED)));
+    let logo_x = area.x + 1;
+    if has_gfx {
+        spans.push(Span::styled("  ", Style::new().bg(BG_ELEVATED)));
+    } else {
+        spans.push(Span::styled("◆ ", Style::new().fg(ACCENT).bg(BG_ELEVATED).bold()));
+    }
+    if w >= 108 {
+        spans.push(Span::styled("Mission control", Style::new().fg(TEXT).bg(BG_ELEVATED).bold()));
+        spans.push(Span::styled("  │ ", Style::new().fg(BORDER).bg(BG_ELEVATED)));
+    } else if !compact {
+        spans.push(Span::styled("rexo", Style::new().fg(TEXT).bg(BG_ELEVATED).bold()));
+        spans.push(Span::styled(" │ ", Style::new().fg(BORDER).bg(BG_ELEVATED)));
+    }
+
+    let mut active_span: Option<(usize, usize)> = None;
     for (i, t) in TABS.iter().enumerate() {
         let name = match t {
             Tab::Missions => "Missions",
@@ -137,63 +248,147 @@ fn header(f: &mut Frame, app: &App, area: Rect) {
             Tab::Triage => "Triage",
         };
         let on = *t == app.tab;
-        let style = if on { Style::new().fg(Color::Rgb(20, 22, 32)).bg(ACCENT).bold() } else { Style::new().fg(DIM) };
-        spans.push(Span::styled(format!(" {} {name} ", i + 1), style));
         let n = counts[i];
-        spans.push(Span::styled(if n > 0 { format!("{n}  ") } else { "  ".into() }, Style::new().fg(if on { ACCENT } else { FAINT })));
+        let start = spans.iter().map(|s| s.width()).sum::<usize>();
+        if on {
+            spans.push(Span::styled(format!(" {} ", i + 1), Style::new().fg(ACCENT).bg(ACCENT_BG).bold()));
+            spans.push(Span::styled(name, Style::new().fg(TEXT).bg(ACCENT_BG).bold()));
+            if n > 0 {
+                spans.push(Span::styled(format!(" {n} "), Style::new().fg(ACCENT).bg(ACCENT_BG).bold()));
+            } else {
+                spans.push(Span::styled(" ", Style::new().bg(ACCENT_BG)));
+            }
+            let end = spans.iter().map(|s| s.width()).sum::<usize>();
+            active_span = Some((start, end));
+        } else {
+            spans.push(Span::styled(format!(" {} ", i + 1), Style::new().fg(FAINT).bg(BG_ELEVATED)));
+            spans.push(Span::styled(name, Style::new().fg(DIM).bg(BG_ELEVATED)));
+            if n > 0 {
+                spans.push(Span::styled(format!(" {n} "), Style::new().fg(FAINT).bg(BG_ELEVATED)));
+            } else {
+                spans.push(Span::styled(" ", Style::new().bg(BG_ELEVATED)));
+            }
+        }
+        spans.push(Span::styled(" ", Style::new().bg(BG_ELEVATED)));
     }
-    let mut right = Vec::new();
+
+    // Right status cluster: attention pill + Rex connection dot (always fits, even on narrow screens)
+    let mut right: Vec<Span<'static>> = Vec::new();
     if v.needs > 0 {
-        right.push(Span::styled(format!(" {} need{} you ", v.needs, if v.needs == 1 { "s" } else { "" }), Style::new().fg(Color::Rgb(20, 22, 32)).bg(AMBER).bold()));
-        right.push(Span::raw(" "));
+        let label = if compact {
+            format!("◆ {}", v.needs)
+        } else {
+            format!("◆ {} need{} you", v.needs, if v.needs == 1 { "s" } else { "" })
+        };
+        right.push(pill(&label, AMBER, AMBER_BG));
+        right.push(Span::styled(" ", Style::new().bg(BG_ELEVATED)));
     }
-    right.push(if v.connected { Span::styled("● Rex ", Style::new().fg(GREEN)) } else { Span::styled("● Rex ", Style::new().fg(RED)) });
-    let used: usize = spans.iter().map(|s| s.width()).sum::<usize>() + right.iter().map(|s| s.width()).sum::<usize>();
-    if used < area.width as usize {
-        spans.push(Span::raw(" ".repeat(area.width as usize - used)));
+    let dot_c = if v.connected { GREEN } else { RED };
+    if compact {
+        right.push(Span::styled("● ", Style::new().fg(dot_c).bg(BG_ELEVATED)));
+    } else {
+        right.push(Span::styled("● ", Style::new().fg(dot_c).bg(BG_ELEVATED)));
+        right.push(Span::styled("Rex ", Style::new().fg(if v.connected { TEXT_SOFT } else { RED }).bg(BG_ELEVATED)));
+    }
+
+    let left_w: usize = spans.iter().map(|s| s.width()).sum();
+    let right_w: usize = right.iter().map(|s| s.width()).sum();
+    if left_w + right_w <= w {
+        spans.push(Span::styled(" ".repeat(w - left_w - right_w), Style::new().bg(BG_ELEVATED)));
         spans.extend(right);
+    } else if left_w < w {
+        spans.push(Span::styled(" ".repeat(w - left_w), Style::new().bg(BG_ELEVATED)));
     }
-    let rule = Line::from(Span::styled("─".repeat(area.width as usize), Style::new().fg(FAINT)));
-    f.render_widget(Paragraph::new(vec![Line::from(spans), rule]), area);
+
+    // Row 1: hairline divider with crisp active-tab underline
+    let rule_spans = if let Some((s, e)) = active_span.filter(|(s, _)| *s < w) {
+        let end = e.min(w);
+        vec![
+            Span::styled("─".repeat(s), Style::new().fg(BORDER).bg(BG_BASE)),
+            Span::styled("━".repeat(end.saturating_sub(s)), Style::new().fg(ACCENT).bg(BG_BASE)),
+            Span::styled("─".repeat(w.saturating_sub(end)), Style::new().fg(BORDER).bg(BG_BASE)),
+        ]
+    } else {
+        vec![Span::styled("─".repeat(w), Style::new().fg(BORDER).bg(BG_BASE))]
+    };
+
+    f.render_widget(Paragraph::new(vec![Line::from(spans).style(Style::new().bg(BG_ELEVATED)), Line::from(rule_spans)]), area);
+
+    if has_gfx && area.width >= 4 {
+        graphics::place(f.buffer_mut(), Rect { x: logo_x, y: area.y, width: 2, height: 1 }, graphics::ID_LOGO, BG_ELEVATED);
+    }
 }
 
 fn footer(f: &mut Frame, app: &App, area: Rect) {
+    let w = area.width as usize;
     if let Some((t, err, at)) = &app.toast {
         if at.elapsed().as_secs() < 5 {
-            let (g, c) = if *err { ("✗ ", RED) } else { ("› ", ACCENT) };
-            f.render_widget(Paragraph::new(Line::from(vec![Span::styled(g, Style::new().fg(c)), Span::styled(t.clone(), Style::new().fg(c))])), area);
+            let (g, fg, bg) = if *err { (" ✗ ", RED, RED_BG) } else { (" › ", ACCENT, ACCENT_BG) };
+            let msg = trunc(t, w.saturating_sub(4));
+            let line = pad_line(vec![Span::styled(g, Style::new().fg(fg).bg(bg).bold()), Span::styled(msg, Style::new().fg(fg).bg(bg))], w, bg);
+            f.render_widget(Paragraph::new(line), area);
             return;
         }
     }
     if let Some(e) = &app.view.error {
-        f.render_widget(Paragraph::new(Line::from(vec![Span::styled("! ", Style::new().fg(RED)), Span::styled(e.clone(), Style::new().fg(RED))])), area);
+        let msg = trunc(e, w.saturating_sub(4));
+        let line = pad_line(vec![Span::styled(" ! ", Style::new().fg(RED).bg(RED_BG).bold()), Span::styled(msg, Style::new().fg(RED).bg(RED_BG))], w, RED_BG);
+        f.render_widget(Paragraph::new(line), area);
         return;
     }
-    let keys: &[(&str, &str)] = if app.verdicts.is_some() {
-        &[("y", "keep"), ("n", "drop"), ("u", "undo"), ("o", "open"), ("s", "send round"), ("esc", "back")]
+
+    let mut keys: Vec<(&str, &str)> = if app.verdicts.is_some() {
+        vec![("y", "fix"), ("n", "drop"), ("u", "undo"), ("o", "PR"), ("s", "send round"), ("esc", "back")]
     } else {
-        match app.tab {
+        let mut list = match app.tab {
             Tab::Missions => match app.mission().map(|m| m.status.stage) {
-                Some(Stage::Draft) => &[("d", "dispatch"), ("e", "edit brief"), ("X", "discard"), ("n", "new"), ("?", "help")],
-                Some(_) => &[("f", "verdicts"), ("s", "send round"), ("r", "review"), ("g", "go"), ("a", "answer"), ("o", "PR"), ("x", "close out"), ("?", "help")],
-                None => &[("n", "new mission"), ("3", "triage"), ("?", "help"), ("q", "quit")],
+                Some(Stage::Draft) => vec![("d", "dispatch"), ("e", "edit brief"), ("X", "discard"), ("n", "new")],
+                Some(_) => vec![("f", "verdicts"), ("s", "send"), ("r", "review"), ("g", "go"), ("a", "answer"), ("o", "PR"), ("x", "close")],
+                None => vec![("n", "new mission"), ("3", "triage"), ("q", "quit")],
             },
-            Tab::Agents => &[("↵", "go to"), ("a", "answer"), ("s", "say"), ("c", "CI failure"), ("t", "threads"), ("o", "PR"), ("?", "help")],
-            Tab::Triage => &[("↵", "new mission"), ("o", "open"), ("R", "reload"), ("?", "help")],
+            Tab::Agents => vec![("↵", "go to"), ("a", "answer"), ("s", "say"), ("c", "CI"), ("t", "threads"), ("o", "PR")],
+            Tab::Triage => vec![("↵", "new mission"), ("o", "open"), ("R", "reload")],
+        };
+        if !app.wide && app.detail {
+            list.insert(0, ("esc", "list"));
+        } else if !app.wide {
+            list.insert(0, ("↵", "detail"));
         }
+        list
     };
-    let mut spans = vec![Span::raw(" ")];
-    for (k, what) in keys {
-        spans.push(Span::styled(k.to_string(), Style::new().fg(ACCENT).bold()));
-        spans.push(Span::styled(format!(" {what}  "), Style::new().fg(DIM)));
+
+    // Always pin `? help` on the right so narrow viewports never clip it.
+    let help_spans = vec![keycap("?"), Span::styled(" help ", Style::new().fg(DIM).bg(BG_ELEVATED))];
+    let help_w: usize = help_spans.iter().map(|s| s.width()).sum();
+
+    let mut left: Vec<Span<'static>> = vec![Span::styled(" ", Style::new().bg(BG_ELEVATED))];
+    let mut used = 1usize;
+    let budget = w.saturating_sub(help_w + 1);
+    for (k, what) in keys.drain(..) {
+        let item_w = k.width() + 2 + 1 + what.width() + 2;
+        if used + item_w > budget {
+            break;
+        }
+        left.push(keycap(k));
+        left.push(Span::styled(format!(" {what}  "), Style::new().fg(DIM).bg(BG_ELEVATED)));
+        used += item_w;
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+
+    if used + help_w <= w {
+        left.push(Span::styled(" ".repeat(w - used - help_w), Style::new().bg(BG_ELEVATED)));
+        left.extend(help_spans);
+    } else if used < w {
+        left.push(Span::styled(" ".repeat(w - used), Style::new().bg(BG_ELEVATED)));
+    }
+    f.render_widget(Paragraph::new(Line::from(left).style(Style::new().bg(BG_ELEVATED))), area);
 }
 
 fn list(f: &mut Frame, app: &App, area: Rect) {
     let rows = app.rows();
     let w = area.width.saturating_sub(4) as usize;
     let sel = app.selected_index();
+    let list_focused = app.verdicts.is_none() && (app.wide || !app.detail);
+
     let mut state = ListState::default();
     let mut k = 0;
     let mut items = Vec::new();
@@ -206,66 +401,159 @@ fn list(f: &mut Frame, app: &App, area: Rect) {
             }
             k += 1;
         }
-        // The row's own background, under its spans: a stage chip keeps its colour when selected.
-        let item = ListItem::new(row_text(app, r, w));
-        items.push(if on { item.style(Style::new().bg(SEL_BG)) } else { item });
+        let bg = if on {
+            if list_focused { BG_SELECTED } else { BG_SELECTED_DIM }
+        } else {
+            BG_SURFACE
+        };
+        let is_first = i == 0;
+        let prev_is_heading = i > 0 && matches!(rows[i - 1], Row::Heading(_));
+        let is_last_card = matches!(r, Row::Card(s, g, c) if *c + 1 == app.view.sessions[*s].groups[*g].cards.len());
+        items.push(ListItem::new(row_text(app, r, w, on, list_focused, bg, is_first, prev_is_heading, is_last_card)));
     }
-    let title = match app.tab {
-        Tab::Missions => "Missions",
-        Tab::Agents => "Agents",
-        Tab::Triage => "Issues to triage",
+
+    let (title, meta) = match app.tab {
+        Tab::Missions => {
+            let active = app.view.missions.iter().filter(|m| !m.m.closed_out).count();
+            ("Missions", if active > 0 { Some(Span::styled(format!("{active} active"), Style::new().fg(DIM).bg(BG_SURFACE))) } else { None })
+        }
+        Tab::Agents => {
+            let n: usize = app.view.sessions.iter().map(|s| s.groups.iter().filter(|g| g.agent.is_some()).count()).sum();
+            ("Agents", if n > 0 { Some(Span::styled(format!("{n} live"), Style::new().fg(DIM).bg(BG_SURFACE))) } else { None })
+        }
+        Tab::Triage => {
+            let n = app.view.issues.len();
+            ("Issues to triage", if n > 0 { Some(Span::styled(format!("{n} open"), Style::new().fg(DIM).bg(BG_SURFACE))) } else { None })
+        }
     };
-    let list = List::new(items).block(panel(title)).highlight_symbol(Span::styled("▌", Style::new().fg(ACCENT)));
+
+    // No highlight_symbol here: every selectable row owns columns 0..2 (`▎ ` / `  `) so text never shifts!
+    let list = List::new(items).block(panel(title, list_focused, meta));
     f.render_stateful_widget(list, area, &mut state);
 }
 
-fn row_text(app: &App, r: &Row, w: usize) -> Text<'static> {
+#[allow(clippy::too_many_arguments)]
+fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is_first: bool, prev_is_heading: bool, is_last_card: bool) -> Text<'static> {
     let v = &app.view;
+    let bar = if on {
+        Span::styled("▎ ", Style::new().fg(if focused { ACCENT } else { BORDER_FOCUS }).bg(bg))
+    } else {
+        Span::styled("  ", Style::new().bg(bg))
+    };
+    let meta_c = if on { DIM } else { FAINT };
+
     match r {
-        Row::Heading(h) => Text::from(vec![Line::raw(""), Line::from(Span::styled(h.to_uppercase(), Style::new().fg(DIM).add_modifier(Modifier::BOLD)))]),
-        Row::Note(n) => Text::from([Line::raw("")].into_iter().chain(wrap(n, w).into_iter().map(|l| Line::from(dim(format!(" {l}"))))).collect::<Vec<_>>()),
+        Row::Heading(h) => {
+            let mut lines = Vec::new();
+            if !is_first {
+                lines.push(pad_line(vec![], w, BG_SURFACE));
+            }
+            lines.push(section_heading(h, None, w, BG_SURFACE));
+            Text::from(lines)
+        }
+        Row::Note(n) => {
+            let mut lines = vec![pad_line(vec![], w, BG_SURFACE)];
+            for l in wrap(n, w.saturating_sub(2)) {
+                lines.push(pad_line(vec![Span::styled("  ", Style::new().bg(BG_SURFACE)), dim(l)], w, BG_SURFACE));
+            }
+            Text::from(lines)
+        }
         Row::Mission(i) => {
             let m = &v.missions[*i];
             let st = m.status.stage;
-            let label = st.label();
-            let title = trunc(&m.m.title, w.saturating_sub(label.len() + 4));
-            let pad = w.saturating_sub(title.width() + label.len() + 3);
-            let line1 = Line::from(vec![Span::styled(format!(" {title}"), Style::new().fg(TEXT).bold()), Span::raw(" ".repeat(pad)), chip(label, stage_color(st))]);
-            let mut l2 = vec![Span::raw(" "), state_glyph(app, m.implementer.as_deref()), Span::raw(" ")];
+            let badge = stage_pill(st);
+            let bw = badge.width();
+            let title = trunc(&m.m.title, w.saturating_sub(bw + 3));
+            let gap = w.saturating_sub(2 + title.width() + bw);
+            let line1 = pad_line(
+                vec![
+                    bar.clone(),
+                    Span::styled(title, Style::new().fg(if on { TEXT } else { TEXT_SOFT }).bg(bg).bold()),
+                    Span::styled(" ".repeat(gap), Style::new().bg(bg)),
+                    badge,
+                ],
+                w,
+                bg,
+            );
+
+            let mut l2 = vec![
+                if on { Span::styled("▎ ", Style::new().fg(if focused { ACCENT } else { BORDER_FOCUS }).bg(bg)) } else { Span::styled("  ", Style::new().bg(bg)) },
+                state_glyph(app, m.implementer.as_deref()),
+                Span::styled(" ", Style::new().bg(bg)),
+            ];
             if m.m.reviewer.block.is_some() {
                 l2.push(state_glyph(app, m.reviewer.as_deref()));
-                l2.push(Span::raw(" "));
+                l2.push(Span::styled(" ", Style::new().bg(bg)));
             }
-            l2.push(dim(m.m.repo.clone()));
+            let repo_short = m.m.repo.split('/').nth(1).unwrap_or(&m.m.repo).to_string();
+            let repo_disp = if w >= 56 { m.m.repo.clone() } else { repo_short };
+            l2.push(Span::styled(repo_disp, Style::new().fg(if on { TEXT_SOFT } else { DIM }).bg(bg)));
             if let Some(p) = &m.pr {
-                l2.push(dim(format!(" #{} ", p.number)));
+                l2.push(Span::styled(format!(" #{} ", p.number), Style::new().fg(ACCENT).bg(bg)));
                 l2.push(ci_glyph(p.checks.as_deref()));
             }
             if m.m.round > 0 {
-                l2.push(dim(format!(" r{}", m.m.round)));
+                l2.push(Span::styled(format!(" · r{}", m.m.round), Style::new().fg(meta_c).bg(bg)));
             }
             if let Some(n) = &m.status.needs {
-                l2.push(Span::raw("  "));
-                l2.push(Span::styled(n.clone(), Style::new().fg(if st == Stage::Ready { GREEN } else { AMBER })));
+                let used: usize = l2.iter().map(|s| s.width()).sum();
+                let room = w.saturating_sub(used + 3);
+                if room >= 6 {
+                    l2.push(Span::styled(" · ", Style::new().fg(meta_c).bg(bg)));
+                    l2.push(Span::styled(trunc(n, room), Style::new().fg(if st == Stage::Ready { GREEN } else { AMBER }).bg(bg)));
+                }
             }
-            Text::from(vec![line1, Line::from(l2)])
+            let line2 = pad_line(l2, w, bg);
+            // Quiet unhighlighted breathing space between mission cards
+            let spacer = pad_line(vec![], w, BG_SURFACE);
+            Text::from(vec![line1, line2, spacer])
         }
         Row::Agent(s, g) => {
             let g = &v.sessions[*s].groups[*g];
             let state = if g.ended { Some("ended") } else { g.agent.as_ref().and_then(|a| a.status.as_deref()) };
-            let mut spans = vec![Span::raw(" "), state_glyph(app, state), Span::raw(" "), Span::styled(trunc(&g.name, w.saturating_sub(20)), Style::new().fg(TEXT).bold())];
-            if let Some(a) = &g.app {
-                spans.push(dim(format!("  {a}")));
-            }
-            if let Some(p) = &g.agent {
+            let wait_pill = g.agent.as_ref().and_then(|p| {
                 let wt = waited(p.since, now_ms());
                 if p.status.as_deref() == Some("blocked") && !wt.is_empty() {
-                    spans.push(Span::styled(format!("  {wt}"), Style::new().fg(AMBER)));
+                    Some(pill(&format!("blocked {wt}"), AMBER, AMBER_BG))
+                } else {
+                    None
                 }
+            });
+            let app_tag = g.app.as_ref().map(|a| format!("  {a}")).unwrap_or_default();
+            let reserve = 4 + app_tag.width() + wait_pill.as_ref().map(|p| p.width() + 1).unwrap_or(0);
+            let mut spans = vec![
+                bar.clone(),
+                state_glyph(app, state),
+                Span::styled(" ", Style::new().bg(bg)),
+                Span::styled(trunc(&g.name, w.saturating_sub(reserve)), Style::new().fg(TEXT).bg(bg).bold()),
+            ];
+            if !app_tag.is_empty() {
+                spans.push(Span::styled(app_tag, Style::new().fg(meta_c).bg(bg)));
             }
-            let mut lines = vec![Line::from(spans)];
+            if let Some(wp) = wait_pill {
+                let used: usize = spans.iter().map(|s| s.width()).sum();
+                let gap = w.saturating_sub(used + wp.width());
+                if gap > 0 {
+                    spans.push(Span::styled(" ".repeat(gap), Style::new().bg(bg)));
+                }
+                spans.push(wp);
+            }
+            let mut lines = Vec::new();
+            if !is_first && !prev_is_heading {
+                lines.push(pad_line(vec![], w, BG_SURFACE));
+            }
+            lines.push(pad_line(spans, w, bg));
             if let Some(msg) = g.agent.as_ref().and_then(|a| a.msg.clone()).filter(|m| !m.is_empty()) {
-                lines.push(Line::from(vec![Span::raw("   "), dim(trunc(&msg, w.saturating_sub(4)))]));
+                let msg_c = if state == Some("blocked") { AMBER } else { DIM };
+                lines.push(pad_line(
+                    vec![
+                        if on { Span::styled("▎ ", Style::new().fg(if focused { ACCENT } else { BORDER_FOCUS }).bg(bg)) } else { Span::styled("  ", Style::new().bg(bg)) },
+                        Span::styled("  ", Style::new().bg(bg)),
+                        Span::styled(trunc(&msg, w.saturating_sub(5)), Style::new().fg(msg_c).bg(bg)),
+                    ],
+                    w,
+                    bg,
+                ));
             }
             Text::from(lines)
         }
@@ -273,46 +561,103 @@ fn row_text(app: &App, r: &Row, w: usize) -> Text<'static> {
             let card: &Card = &v.sessions[*s].groups[*g].cards[*c];
             let p = &card.pr;
             let repo = p.repo.split('/').nth(1).unwrap_or(&p.repo).to_string();
-            let mut spans = vec![Span::styled("   └ ", Style::new().fg(FAINT)), ci_glyph(p.checks.as_deref()), Span::styled(format!(" #{} ", p.number), Style::new().fg(ACCENT)), dim(format!("{repo} "))];
-            let chip = column_chip(card.column, card.reason);
-            let threads = if p.open_threads > 0 { format!(" ✎{}", p.open_threads) } else { String::new() };
-            let room = w.saturating_sub(spans.iter().map(|s| s.width()).sum::<usize>() + chip.width() + threads.width() + 1);
-            spans.push(Span::styled(trunc(&p.title, room), Style::new().fg(TEXT)));
+            let branch_stem = if is_last_card { "  └─ " } else { "  ├─ " };
+            let mut spans = vec![
+                bar,
+                Span::styled(branch_stem, Style::new().fg(meta_c).bg(bg)),
+                ci_glyph(p.checks.as_deref()),
+                Span::styled(format!(" #{} ", p.number), Style::new().fg(ACCENT).bg(bg)),
+                Span::styled(format!("{repo} "), Style::new().fg(DIM).bg(bg)),
+            ];
+            let badge = column_pill(card.column, card.reason);
+            let threads = if p.open_threads > 0 { format!("✎{} ", p.open_threads) } else { String::new() };
+            let prefix_w: usize = spans.iter().map(|s| s.width()).sum();
+            let room = w.saturating_sub(prefix_w + badge.width() + threads.width() + 1);
+            spans.push(Span::styled(trunc(&p.title, room), Style::new().fg(if on { TEXT } else { TEXT_SOFT }).bg(bg)));
             let used: usize = spans.iter().map(|s| s.width()).sum();
-            spans.push(Span::raw(" ".repeat(w.saturating_sub(used + chip.width() + threads.width()))));
-            spans.push(Span::styled(threads, Style::new().fg(PURPLE)));
-            spans.push(chip);
-            Text::from(Line::from(spans))
+            let gap = w.saturating_sub(used + badge.width() + threads.width());
+            if gap > 0 {
+                spans.push(Span::styled(" ".repeat(gap), Style::new().bg(bg)));
+            }
+            if !threads.is_empty() {
+                spans.push(Span::styled(threads, Style::new().fg(PURPLE).bg(bg)));
+            }
+            spans.push(badge);
+            Text::from(pad_line(spans, w, bg))
         }
         Row::Issue(i) => {
             let is = &v.issues[*i];
+            let age = crate::board::parse_ms(&is.updated_at).map(|at| waited(Some(at), now_ms())).unwrap_or_default();
+            let age_w = if age.is_empty() { 0 } else { age.width() + 1 };
+            let title = trunc(&is.title, w.saturating_sub(3 + age_w));
+            let gap = w.saturating_sub(2 + title.width() + age_w);
+            let mut l1 = vec![
+                bar.clone(),
+                Span::styled(title, Style::new().fg(if on { TEXT } else { TEXT_SOFT }).bg(bg).bold()),
+                Span::styled(" ".repeat(gap), Style::new().bg(bg)),
+            ];
+            if !age.is_empty() {
+                l1.push(Span::styled(format!(" {age}"), Style::new().fg(meta_c).bg(bg)));
+            }
             let head = format!("{}#{}", is.repo, is.number);
-            let line1 = Line::from(vec![Span::raw(" "), Span::styled(trunc(&is.title, w.saturating_sub(2)), Style::new().fg(TEXT).bold())]);
-            let mut l2 = vec![Span::raw(" "), Span::styled(head, Style::new().fg(ACCENT))];
+            let label_bg = if on { Color::Rgb(46, 55, 80) } else { NEUTRAL_BG };
+            let label_fg = if on { TEXT_SOFT } else { DIM };
+            let mut l2 = vec![
+                if on { Span::styled("▎ ", Style::new().fg(if focused { ACCENT } else { BORDER_FOCUS }).bg(bg)) } else { Span::styled("  ", Style::new().bg(bg)) },
+                Span::styled(head, Style::new().fg(ACCENT).bg(bg)),
+            ];
             for l in is.labels.iter().take(3) {
-                l2.push(dim(format!(" · {l}")));
+                let used: usize = l2.iter().map(|s| s.width()).sum();
+                if used + l.width() + 3 > w {
+                    break;
+                }
+                l2.push(Span::styled(" ", Style::new().bg(bg)));
+                l2.push(Span::styled(format!(" {l} "), Style::new().fg(label_fg).bg(label_bg)));
             }
-            if let Some(at) = crate::board::parse_ms(&is.updated_at) {
-                l2.push(dim(format!(" · {}", waited(Some(at), now_ms()))));
-            }
-            Text::from(vec![line1, Line::from(l2)])
+            let spacer = pad_line(vec![], w, BG_SURFACE);
+            Text::from(vec![pad_line(l1, w, bg), pad_line(l2, w, bg), spacer])
         }
     }
 }
 
-fn detail(f: &mut Frame, app: &App, area: Rect) {
+fn detail(f: &mut Frame, app: &mut App, area: Rect) {
     match app.tab {
-        Tab::Missions => match app.mission() {
-            Some(m) => mission_detail(f, app, m, area),
-            None => empty(f, area, "Missions", "A mission carries one change from an issue to a merged PR:\n\n  brief → implementer → PR → review → your verdicts → rounds → ready\n\nPress n to start one, or pick an issue in Triage (3)."),
+        Tab::Missions => match app.mission().cloned() {
+            Some(m) => mission_detail(f, app, &m, area),
+            None => empty(
+                f,
+                area,
+                "Missions",
+                &[
+                    Line::from(Span::styled("No mission selected", Style::new().fg(TEXT).bold())),
+                    Line::raw(""),
+                    Line::from(soft("A mission carries one change from an issue to a ready PR:")),
+                    Line::raw(""),
+                    Line::from(vec![
+                        Span::styled("● Brief", Style::new().fg(DIM)),
+                        faint(" ── "),
+                        Span::styled("● Build", Style::new().fg(CYAN)),
+                        faint(" ── "),
+                        Span::styled("● Review", Style::new().fg(PURPLE)),
+                        faint(" ── "),
+                        Span::styled("◉ Verdicts", Style::new().fg(AMBER)),
+                        faint(" ── "),
+                        Span::styled("● Ready", Style::new().fg(GREEN)),
+                    ]),
+                    Line::raw(""),
+                    Line::from(vec![keycap("n"), dim(" start a new mission   "), keycap("3"), dim(" pick an issue in Triage")]),
+                ],
+            ),
         },
         Tab::Agents => agent_detail(f, app, area),
         Tab::Triage => issue_detail(f, app, area),
     }
 }
 
-fn empty(f: &mut Frame, area: Rect, title: &str, text: &str) {
-    f.render_widget(Paragraph::new(text.to_string()).fg(DIM).wrap(Wrap { trim: false }).block(panel(title)), area);
+fn empty(f: &mut Frame, area: Rect, title: &str, lines: &[Line<'static>]) {
+    let mut padded = vec![Line::raw("")];
+    padded.extend(lines.iter().cloned());
+    f.render_widget(Paragraph::new(padded).wrap(Wrap { trim: false }).block(panel(title, false, None)), area);
 }
 
 fn kv(k: &str, v: Vec<Span<'static>>) -> Line<'static> {
@@ -321,102 +666,373 @@ fn kv(k: &str, v: Vec<Span<'static>>) -> Line<'static> {
     Line::from(s)
 }
 
-fn mission_detail(f: &mut Frame, app: &App, m: &MissionView, area: Rect) {
-    let w = area.width.saturating_sub(4) as usize;
+/// Compact lifecycle stepper showing where a mission sits in its journey.
+fn pipeline_line(stage: Stage, w: usize) -> Line<'static> {
+    let steps = [
+        ("Brief", 0u8, DIM),
+        ("Build", 1, CYAN),
+        ("Review", 2, PURPLE),
+        ("Verdicts", 3, AMBER),
+        ("Ready", 4, GREEN),
+    ];
+    let cur: u8 = match stage {
+        Stage::Draft => 0,
+        Stage::Building => 1,
+        Stage::Review => 2,
+        Stage::Verdicts | Stage::Fixing => 3,
+        Stage::Ready | Stage::Merged | Stage::Closed => 4,
+    };
+    let conn = if w >= 58 { " ── " } else { " ─ " };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (idx, (label, step, active_c)) in steps.iter().enumerate() {
+        if idx > 0 {
+            let line_c = if *step <= cur { BORDER_FOCUS } else { BORDER_SUBTLE };
+            spans.push(Span::styled(conn, Style::new().fg(line_c)));
+        }
+        let is_fix = stage == Stage::Fixing && *step == 3;
+        let name = if is_fix { "Fixing" } else if stage == Stage::Merged && *step == 4 { "Merged" } else { label };
+        let col = if is_fix { CYAN } else { *active_c };
+        if *step < cur {
+            spans.push(Span::styled("✓ ", Style::new().fg(GREEN)));
+            spans.push(Span::styled(name, Style::new().fg(DIM)));
+        } else if *step == cur {
+            spans.push(Span::styled("◉ ", Style::new().fg(col).bold()));
+            spans.push(Span::styled(name, Style::new().fg(col).bold()));
+        } else {
+            spans.push(Span::styled("○ ", Style::new().fg(FAINT)));
+            spans.push(Span::styled(name, Style::new().fg(FAINT)));
+        }
+    }
+    Line::from(spans)
+}
+
+/// Segmented findings progress bar in plain Unicode (used when Kitty graphics are unavailable).
+fn findings_bar_spans(cols: usize, keep: usize, drop: usize, pending: usize) -> Vec<Span<'static>> {
+    let total = keep + drop + pending;
+    if total == 0 || cols < 4 {
+        return Vec::new();
+    }
+    let mut k = (keep * cols + total / 2) / total;
+    let mut d = (drop * cols + total / 2) / total;
+    if keep > 0 && k == 0 {
+        k = 1;
+    }
+    if drop > 0 && d == 0 {
+        d = 1;
+    }
+    while k + d > cols {
+        if k >= d && k > 0 {
+            k -= 1;
+        } else if d > 0 {
+            d -= 1;
+        }
+    }
+    let p = cols.saturating_sub(k + d);
+    let mut out = Vec::new();
+    if k > 0 {
+        out.push(Span::styled("━".repeat(k), Style::new().fg(GREEN)));
+    }
+    if d > 0 {
+        out.push(Span::styled("━".repeat(d), Style::new().fg(RED)));
+    }
+    if p > 0 {
+        out.push(Span::styled("━".repeat(p), Style::new().fg(AMBER)));
+    }
+    out
+}
+
+fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
+    let focused = app.verdicts.is_some() || (!app.wide && app.detail);
+    let block = if app.verdicts.is_some() {
+        panel(
+            "Verdicts",
+            true,
+            Some(Span::styled("y fix · n drop · u undo · s send", Style::new().fg(AMBER).bg(BG_SURFACE))),
+        )
+    } else {
+        let right = if m.m.round > 0 {
+            Some(Span::styled(format!("round {}", m.m.round), Style::new().fg(DIM).bg(BG_SURFACE)))
+        } else {
+            None
+        };
+        panel("Mission", focused, right)
+    };
+    let inner = block.inner(area);
+    let w = inner.width as usize;
+
     let st = m.status.stage;
-    let mut lines: Vec<Line> = Vec::new();
-    let title = trunc(&m.m.title, w.saturating_sub(st.label().len() + 3));
-    let pad = w.saturating_sub(title.width() + st.label().len() + 2);
-    lines.push(Line::from(vec![Span::styled(title, Style::new().fg(TEXT).bold()), Span::raw(" ".repeat(pad)), chip(st.label(), stage_color(st))]));
-    lines.push(Line::from(vec![dim(format!("{} · {} · from {}", m.m.repo, m.m.branch, m.m.base)), if m.m.round > 0 { dim(format!(" · round {}", m.m.round)) } else { dim("") }]));
+    let badge = stage_pill(st);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut gfx_slots: Vec<(usize, u16, u16, u32, Color)> = Vec::new(); // (line_idx, col_offset, cols, img_id, bg)
+    let has_gfx = app.graphics.is_some();
+
+    // Title + stage pill
+    let title = trunc(&m.m.title, w.saturating_sub(badge.width() + 2));
+    let pad = w.saturating_sub(title.width() + badge.width());
+    lines.push(pad_line(
+        vec![Span::styled(title, Style::new().fg(TEXT).bold()), Span::raw(" ".repeat(pad)), badge],
+        w,
+        BG_SURFACE,
+    ));
+
+    // Repo / branch subtitle
+    let mut sub = vec![
+        soft(m.m.repo.clone()),
+        faint(" · "),
+        Span::styled(m.m.branch.clone(), Style::new().fg(ACCENT)),
+        faint(format!(" ← {}", m.m.base)),
+    ];
+    if m.m.round > 0 {
+        sub.push(faint(format!(" · round {}", m.m.round)));
+    }
+    lines.push(Line::from(sub));
+    lines.push(Line::raw(""));
+
+    // Lifecycle pipeline track
+    lines.push(pipeline_line(st, w));
+
+    // Prominent tinted needs-you callout banner
     if let Some(n) = &m.status.needs {
         lines.push(Line::raw(""));
-        lines.push(Line::from(vec![Span::styled("▶ ", Style::new().fg(AMBER)), Span::styled(n.clone(), Style::new().fg(if st == Stage::Ready { GREEN } else { AMBER }).bold())]));
+        let (fg, bg, hint) = match st {
+            Stage::Ready => (GREEN, GREEN_BG, "o open PR"),
+            Stage::Draft => (AMBER, AMBER_BG, "d dispatch · e brief"),
+            Stage::Verdicts => (AMBER, AMBER_BG, if app.verdicts.is_some() { "y fix · n drop" } else { "f verdicts" }),
+            _ => (AMBER, AMBER_BG, "s send"),
+        };
+        let hint_w = hint.width() + 2;
+        let msg = trunc(n, w.saturating_sub(3 + hint_w));
+        let gap = w.saturating_sub(2 + msg.width() + hint_w);
+        lines.push(pad_line(
+            vec![
+                Span::styled("▎ ", Style::new().fg(fg).bg(bg).bold()),
+                Span::styled(msg, Style::new().fg(fg).bg(bg).bold()),
+                Span::styled(" ".repeat(gap), Style::new().bg(bg)),
+                Span::styled(format!("{hint} "), Style::new().fg(DIM).bg(bg)),
+            ],
+            w,
+            bg,
+        ));
     }
+
     lines.push(Line::raw(""));
+
+    // PR row
     match &m.pr {
         Some(p) => {
-            let mut v = vec![Span::styled(format!("#{} ", p.number), Style::new().fg(ACCENT)), ci_glyph(p.checks.as_deref()), dim(format!(" {}", p.checks.as_deref().map(|c| c.to_lowercase()).unwrap_or("no checks".into())))];
+            let mut v = vec![
+                Span::styled(format!("#{}", p.number), Style::new().fg(ACCENT).bold()),
+                Span::raw("  "),
+                ci_glyph(p.checks.as_deref()),
+                soft(format!(" {}", p.checks.as_deref().map(|c| c.to_lowercase()).unwrap_or_else(|| "no checks".into()))),
+            ];
             if p.open_threads > 0 {
-                v.push(Span::styled(format!("  ✎ {} open thread{}", p.open_threads, if p.open_threads == 1 { "" } else { "s" }), Style::new().fg(PURPLE)));
+                v.push(Span::raw("  "));
+                v.push(pill(&format!("✎ {} open", p.open_threads), PURPLE, PURPLE_BG));
             }
             if p.draft {
-                v.push(dim("  draft"));
+                v.push(Span::raw("  "));
+                v.push(pill("draft", DIM, NEUTRAL_BG));
             }
             if p.state != "OPEN" {
-                v.push(Span::styled(format!("  {}", p.state.to_lowercase()), Style::new().fg(GREEN)));
+                v.push(Span::raw("  "));
+                v.push(pill(&p.state.to_lowercase(), GREEN, GREEN_BG));
             }
             lines.push(kv("PR", v));
         }
-        None => lines.push(kv("PR", vec![dim(m.m.pr.clone().unwrap_or("not yet".into()))])),
+        None => lines.push(kv("PR", vec![dim(m.m.pr.clone().unwrap_or_else(|| "not opened yet".into()))])),
     }
-    let agent = |state: &Option<String>, role: &crate::mission::Role| -> Vec<Span<'static>> {
-        let gone = role.block.is_some() && state.is_none();
-        let st = if role.block.is_none() { None } else if gone { Some("ended") } else { state.as_deref() };
-        let what = if role.block.is_none() { "not started".to_string() } else if gone { "pane closed".into() } else { state.clone().unwrap_or_default() };
-        vec![state_glyph(app, st), Span::raw(" "), Span::styled(role.agent.clone(), Style::new().fg(TEXT)), dim(format!("  {what}"))]
-    };
+
+    // Implementer & Reviewer rows (with optional Kitty provider avatar)
     for (label, state, role) in [("Implementer", &m.implementer, &m.m.implementer), ("Reviewer", &m.reviewer, &m.m.reviewer)] {
-        lines.push(kv(label, agent(state, role)));
-        if let Some(msg) = role.block.as_ref().and_then(|b| app.view.pane(b)).and_then(|p| p.msg.clone()).filter(|m| !m.is_empty()) {
-            lines.push(kv("", vec![dim(format!("  {}", trunc(&msg, w.saturating_sub(14))))]));
+        let gone = role.block.is_some() && state.is_none();
+        let st_opt = if role.block.is_none() {
+            None
+        } else if gone {
+            Some("ended")
+        } else {
+            state.as_deref()
+        };
+        let what = if role.block.is_none() {
+            "not started".to_string()
+        } else if gone {
+            "pane closed".into()
+        } else {
+            state.clone().unwrap_or_default()
+        };
+        let mut v = Vec::new();
+        if has_gfx {
+            let line_idx = lines.len();
+            let kind = AgentKind::from_name(Some(&role.agent));
+            gfx_slots.push((line_idx, 12, 2, kind.image_id(), BG_SURFACE));
+            v.push(Span::raw("   "));
+        }
+        v.push(state_glyph(app, st_opt));
+        v.push(Span::raw(" "));
+        v.push(Span::styled(role.agent.clone(), Style::new().fg(TEXT)));
+        let status_c = match st_opt {
+            Some("blocked") => AMBER,
+            Some("working") => CYAN,
+            Some("done") => GREEN,
+            Some("error") => RED,
+            _ => DIM,
+        };
+        v.push(Span::styled(format!("  {what}"), Style::new().fg(status_c)));
+        lines.push(kv(label, v));
+
+        if let Some(msg) = role.block.as_ref().and_then(|b| app.view.pane(b)).and_then(|p| p.msg.clone()).filter(|s| !s.is_empty()) {
+            lines.push(kv("", vec![Span::styled("↳ ", Style::new().fg(FAINT)), soft(trunc(&msg, w.saturating_sub(15)))]));
         }
     }
+
     lines.push(kv("Worktree", vec![dim(trunc(&m.m.worktree, w.saturating_sub(12)))]));
     lines.push(kv("Brief", vec![dim(trunc(&m.m.brief, w.saturating_sub(12)))]));
 
-    // Findings: the PR's open review threads, each with its verdict.
+    // Findings section with summary + segmented breakdown bar + exact scroll anchor
     let open: Vec<_> = m.threads.iter().filter(|t| !t.resolved).collect();
+    let mut selected_finding_line: Option<usize> = None;
+
     if !open.is_empty() {
+        let mut keep_n = 0usize;
+        let mut drop_n = 0usize;
+        let mut pend_n = 0usize;
+        for t in &open {
+            match m.m.verdicts.get(&t.id).map(|j| j.verdict) {
+                Some(Verdict::Keep) => keep_n += 1,
+                Some(Verdict::Drop) => drop_n += 1,
+                None => pend_n += 1,
+            }
+        }
+
         lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(format!("FINDINGS · {}", open.len()), Style::new().fg(DIM).bold())));
+        let bar_cols = 14usize.min(w / 4);
+        let summary_text = format!("{keep_n} fix · {drop_n} drop · {pend_n} pending");
+        let heading_idx = lines.len();
+        let mut hspans = vec![
+            Span::styled(format!("FINDINGS · {}", open.len()), Style::new().fg(DIM).bold()),
+            Span::styled("  ", Style::new().bg(BG_SURFACE)),
+            Span::styled(summary_text, Style::new().fg(FAINT)),
+        ];
+        let used_h: usize = hspans.iter().map(|s| s.width()).sum();
+        if bar_cols >= 6 && used_h + bar_cols + 2 <= w {
+            let pad_h = w - used_h - bar_cols;
+            hspans.push(Span::styled(" ".repeat(pad_h), Style::new().bg(BG_SURFACE)));
+            let bar_x = (w - bar_cols) as u16;
+            if let Some(g) = &mut app.graphics {
+                if let Some(id) = g.findings_bar_id(bar_cols as u16, keep_n, drop_n, pend_n) {
+                    gfx_slots.push((heading_idx, bar_x, bar_cols as u16, id, BG_SURFACE));
+                    hspans.push(Span::styled(" ".repeat(bar_cols), Style::new().bg(BG_SURFACE)));
+                } else {
+                    hspans.extend(findings_bar_spans(bar_cols, keep_n, drop_n, pend_n));
+                }
+            } else {
+                hspans.extend(findings_bar_spans(bar_cols, keep_n, drop_n, pend_n));
+            }
+        }
+        lines.push(pad_line(hspans, w, BG_SURFACE));
+        lines.push(Line::from(Span::styled("─".repeat(w), Style::new().fg(BORDER_SUBTLE))));
+
         for (i, t) in open.iter().enumerate() {
             let sel = app.verdicts == Some(i);
+            if sel {
+                selected_finding_line = Some(lines.len());
+            }
             let j = m.m.verdicts.get(&t.id);
-            let (mark, c) = match j.map(|j| j.verdict) {
-                Some(Verdict::Keep) => ("✓ fix ", GREEN),
-                Some(Verdict::Drop) => ("✗ drop", RED),
-                None => ("? ----", AMBER),
+            let vpill = match j.map(|j| j.verdict) {
+                Some(Verdict::Keep) => pill("✓ fix", GREEN, GREEN_BG),
+                Some(Verdict::Drop) => pill("✗ drop", RED, RED_BG),
+                None => pill("· pending", AMBER, AMBER_BG),
             };
             let sent = j.and_then(|j| j.sent).map(|r| format!(" r{r}")).unwrap_or_default();
-            let bg = if sel { Style::new().bg(SEL_BG) } else { Style::new() };
+            let bg = if sel { BG_SELECTED } else { BG_SURFACE };
             let first = t.comments.first();
             let body = first.map(|c| c.body.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
             let author = trunc(first.map(|c| c.author.as_str()).unwrap_or("?"), 18);
-            lines.push(
-                Line::from(vec![
-                    Span::styled(if sel { "▌" } else { " " }, Style::new().fg(ACCENT)),
-                    Span::styled(mark, Style::new().fg(c).bold()),
-                    dim(sent),
-                    Span::styled(format!(" {}", trunc(&t.place(), w.saturating_sub(12 + author.width()))), Style::new().fg(ACCENT)),
-                    dim(format!("  @{author}")),
-                ])
-                .style(bg),
-            );
-            let width = if sel { w.saturating_sub(4) * 3 } else { w.saturating_sub(4) };
-            for chunk in wrap(&trunc(&body, width), w.saturating_sub(4)) {
-                lines.push(Line::from(vec![Span::raw("    "), Span::styled(chunk, Style::new().fg(if sel { TEXT } else { DIM }))]).style(bg));
+            let author_tag = format!("@{author}");
+            let place_room = w.saturating_sub(2 + vpill.width() + sent.width() + author_tag.width() + 3);
+            let place = trunc(&t.place(), place_room);
+
+            let mut head = vec![
+                Span::styled(if sel { "▎ " } else { "  " }, Style::new().fg(ACCENT).bg(bg)),
+                vpill,
+                Span::styled(sent, Style::new().fg(FAINT).bg(bg)),
+                Span::styled(format!(" {place}"), Style::new().fg(ACCENT).bg(bg)),
+            ];
+            let used: usize = head.iter().map(|s| s.width()).sum();
+            let gap = w.saturating_sub(used + author_tag.width());
+            if gap > 0 {
+                head.push(Span::styled(" ".repeat(gap), Style::new().bg(bg)));
+            }
+            head.push(Span::styled(author_tag, Style::new().fg(DIM).bg(bg)));
+            lines.push(pad_line(head, w, bg));
+
+            let body_w = w.saturating_sub(4);
+            let limit = if sel { body_w * 4 } else { body_w * 2 };
+            for chunk in wrap(&trunc(&body, limit), body_w) {
+                lines.push(pad_line(
+                    vec![
+                        Span::styled(if sel { "▎   " } else { "    " }, Style::new().fg(ACCENT).bg(bg)),
+                        Span::styled(chunk, Style::new().fg(if sel { TEXT } else { TEXT_SOFT }).bg(bg)),
+                    ],
+                    w,
+                    bg,
+                ));
             }
             if let Some(j) = j.filter(|j| j.verdict == Verdict::Drop && !j.note.is_empty()) {
-                lines.push(Line::from(vec![Span::raw("    "), Span::styled(format!("reason: {}", trunc(&j.note, w.saturating_sub(12))), Style::new().fg(RED))]).style(bg));
+                lines.push(pad_line(
+                    vec![
+                        Span::styled(if sel { "▎   " } else { "    " }, Style::new().fg(ACCENT).bg(bg)),
+                        Span::styled(format!("↳ reason: {}", trunc(&j.note, w.saturating_sub(14))), Style::new().fg(RED).bg(bg)),
+                    ],
+                    w,
+                    bg,
+                ));
+            }
+            // Quiet breathing gap between findings
+            lines.push(pad_line(vec![], w, BG_SURFACE));
+        }
+    }
+
+    if !m.m.log.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(section_heading("ACTIVITY", None, w, BG_SURFACE));
+        for n in m.m.log.iter().rev().take(8) {
+            let t = chrono::DateTime::from_timestamp_millis(n.at)
+                .map(|d| d.with_timezone(&chrono::Local).format("%d %b %H:%M").to_string())
+                .unwrap_or_default();
+            lines.push(Line::from(vec![
+                Span::styled(format!("{t}  "), Style::new().fg(FAINT)),
+                dim(trunc(&n.text, w.saturating_sub(15))),
+            ]));
+        }
+    }
+
+    // Only scroll when the selected finding (plus its body) falls outside the visible viewport.
+    let scroll = match selected_finding_line {
+        Some(ln) if ln + 5 > inner.height as usize => (ln as u16).saturating_sub(inner.height / 3),
+        _ => 0,
+    };
+
+    f.render_widget(Paragraph::new(lines).block(block).scroll((scroll, 0)), area);
+
+    // Place Kitty graphics slots that are currently visible inside `inner`.
+    if app.graphics.is_some() {
+        for (line_idx, col_off, cols, id, bg) in gfx_slots {
+            if line_idx >= scroll as usize {
+                let rel_y = (line_idx - scroll as usize) as u16;
+                if rel_y < inner.height && col_off + cols <= inner.width {
+                    let rect = Rect { x: inner.x + col_off, y: inner.y + rel_y, width: cols, height: 1 };
+                    graphics::place(f.buffer_mut(), rect, id, bg);
+                }
             }
         }
     }
-    if !m.m.log.is_empty() {
-        lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled("LOG", Style::new().fg(DIM).bold())));
-        for n in m.m.log.iter().rev().take(8) {
-            let t = chrono::DateTime::from_timestamp_millis(n.at).map(|d| d.with_timezone(&chrono::Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
-            lines.push(Line::from(vec![Span::styled(format!("{t}  "), Style::new().fg(FAINT)), dim(trunc(&n.text, w.saturating_sub(15)))]));
-        }
-    }
-    // Keep the selected finding in view.
-    let scroll = app.verdicts.map(|i| (i as u16 * 3).saturating_sub(area.height / 3)).unwrap_or(0);
-    let block = panel(if app.verdicts.is_some() { "Verdicts: y fix · n drop · s send" } else { "Mission" });
-    f.render_widget(Paragraph::new(lines).block(block).scroll((scroll, 0)), area);
 }
 
 fn wrap(s: &str, w: usize) -> Vec<String> {
+    if w == 0 {
+        return vec![String::new()];
+    }
     let mut out = vec![String::new()];
     for word in s.split(' ') {
         let cur = out.last_mut().unwrap();
@@ -432,19 +1048,88 @@ fn wrap(s: &str, w: usize) -> Vec<String> {
     out
 }
 
-fn agent_detail(f: &mut Frame, app: &App, area: Rect) {
-    let Some(g) = app.group() else {
-        return empty(f, area, "Agent", "Every coding agent in every Rex session, with the PRs it made.\n\nAn agent that asks you something comes first: press a to answer it from here.");
+fn agent_detail(f: &mut Frame, app: &mut App, area: Rect) {
+    let Some(g) = app.group().cloned() else {
+        return empty(
+            f,
+            area,
+            "Agent",
+            &[
+                Line::from(Span::styled("No agent selected", Style::new().fg(TEXT).bold())),
+                Line::raw(""),
+                Line::from(soft("Every coding agent across your Rex sessions appears here alongside its PRs.")),
+                Line::raw(""),
+                Line::from(vec![dim("Agents waiting for an answer rise to the top — press "), keycap("a"), dim(" to answer directly.")]),
+            ],
+        );
     };
-    let w = area.width.saturating_sub(4) as usize;
-    let mut lines = vec![Line::from(Span::styled(g.name.clone(), Style::new().fg(TEXT).bold()))];
+    let focused = !app.wide && app.detail;
+    let block = panel("Agent", focused, g.app.as_ref().map(|a| Span::styled(a.clone(), Style::new().fg(DIM).bg(BG_SURFACE))));
+    let inner = block.inner(area);
+    let w = inner.width as usize;
+    let has_gfx = app.graphics.is_some();
+    let mut avatar_slot: Option<(usize, u16, u32)> = None;
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let status_pill = if let Some(p) = &g.agent {
+        let st = p.status.as_deref().unwrap_or("shell");
+        let wt = waited(p.since, now_ms());
+        let lbl = if wt.is_empty() { st.to_string() } else { format!("{st} · {wt}") };
+        match st {
+            "blocked" => pill(&lbl, AMBER, AMBER_BG),
+            "working" => pill(&lbl, CYAN, CYAN_BG),
+            "done" => pill(&lbl, GREEN, GREEN_BG),
+            "error" => pill(&lbl, RED, RED_BG),
+            _ => pill(&lbl, DIM, NEUTRAL_BG),
+        }
+    } else {
+        pill("ended", DIM, NEUTRAL_BG)
+    };
+
+    let title = trunc(&g.name, w.saturating_sub(status_pill.width() + 2));
+    let gap = w.saturating_sub(title.width() + status_pill.width());
+    lines.push(pad_line(
+        vec![Span::styled(title, Style::new().fg(TEXT).bold()), Span::raw(" ".repeat(gap)), status_pill],
+        w,
+        BG_SURFACE,
+    ));
+
     if let Some(p) = &g.agent {
-        let state = p.status.clone().unwrap_or("shell".into());
-        lines.push(Line::from(vec![state_glyph(app, p.status.as_deref()), dim(format!(" {} · {}", g.app.clone().unwrap_or_default(), state)), dim(match waited(p.since, now_ms()).as_str() { "" => String::new(), x => format!(" for {x}") })]));
+        let mut sub = Vec::new();
+        if has_gfx {
+            avatar_slot = Some((lines.len(), 0, AgentKind::from_name(g.app.as_deref()).image_id()));
+            sub.push(Span::raw("   "));
+        }
+        sub.push(state_glyph(app, p.status.as_deref()));
+        sub.push(Span::raw(" "));
+        sub.push(soft(g.app.clone().unwrap_or_else(|| "terminal".into())));
+        let wt = waited(p.since, now_ms());
+        if !wt.is_empty() {
+            sub.push(dim(format!(" · {wt}")));
+        }
+        lines.push(Line::from(sub));
+
         if let Some(msg) = &p.msg {
             lines.push(Line::raw(""));
-            for l in wrap(msg, w) {
-                lines.push(Line::from(Span::styled(l, Style::new().fg(if p.status.as_deref() == Some("blocked") { AMBER } else { TEXT }))));
+            if p.status.as_deref() == Some("blocked") {
+                for (idx, l) in wrap(msg, w.saturating_sub(4)).into_iter().enumerate() {
+                    let hint = if idx == 0 { " a answer " } else { "" };
+                    let room = w.saturating_sub(2 + l.width() + hint.width());
+                    lines.push(pad_line(
+                        vec![
+                            Span::styled("▎ ", Style::new().fg(AMBER).bg(AMBER_BG).bold()),
+                            Span::styled(l, Style::new().fg(AMBER).bg(AMBER_BG).bold()),
+                            Span::styled(" ".repeat(room), Style::new().bg(AMBER_BG)),
+                            Span::styled(hint, Style::new().fg(DIM).bg(AMBER_BG)),
+                        ],
+                        w,
+                        AMBER_BG,
+                    ));
+                }
+            } else {
+                for l in wrap(msg, w) {
+                    lines.push(Line::from(soft(l)));
+                }
             }
         }
         lines.push(Line::raw(""));
@@ -452,208 +1137,516 @@ fn agent_detail(f: &mut Frame, app: &App, area: Rect) {
             lines.push(kv("Folder", vec![dim(trunc(c, w.saturating_sub(12)))]));
         }
         if let Some(b) = &p.branch {
-            lines.push(kv("Branch", vec![dim(b.clone())]));
+            lines.push(kv("Branch", vec![Span::styled(b.clone(), Style::new().fg(ACCENT))]));
         }
         if let Some(m) = app.view.missions.iter().find(|m| [&m.m.implementer.block, &m.m.reviewer.block].iter().any(|b| b.as_deref() == Some(&p.block))) {
-            lines.push(kv("Mission", vec![Span::styled(m.m.title.clone(), Style::new().fg(ACCENT))]));
+            lines.push(kv("Mission", vec![Span::styled(m.m.title.clone(), Style::new().fg(ACCENT).bold())]));
         }
     } else {
-        lines.push(dim("This agent has ended; its PRs stay here.").into());
+        lines.push(Line::from(dim("This agent has ended; its PRs stay linked here.")));
     }
+
     if !g.cards.is_empty() {
         lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled("PULL REQUESTS", Style::new().fg(DIM).bold())));
+        lines.push(section_heading("PULL REQUESTS", Some(faint(format!("{}", g.cards.len()))), w, BG_SURFACE));
         for c in &g.cards {
             let p = &c.pr;
-            lines.push(Line::from(vec![ci_glyph(p.checks.as_deref()), Span::styled(format!(" {}#{}", p.repo, p.number), Style::new().fg(ACCENT)), Span::raw(" "), column_chip(c.column, c.reason)]));
-            lines.push(Line::from(vec![Span::raw("  "), Span::styled(trunc(&p.title, w.saturating_sub(2)), Style::new().fg(TEXT))]));
+            let badge = column_pill(c.column, c.reason);
+            let mut head = vec![
+                ci_glyph(p.checks.as_deref()),
+                Span::styled(format!(" {}#{}", p.repo, p.number), Style::new().fg(ACCENT).bold()),
+            ];
+            if p.open_threads > 0 {
+                head.push(Span::styled(format!("  ✎ {}", p.open_threads), Style::new().fg(PURPLE)));
+            }
+            let used: usize = head.iter().map(|s| s.width()).sum();
+            let gap = w.saturating_sub(used + badge.width());
+            if gap > 0 {
+                head.push(Span::raw(" ".repeat(gap)));
+            }
+            head.push(badge);
+            lines.push(pad_line(head, w, BG_SURFACE));
+            lines.push(Line::from(vec![Span::raw("  "), soft(trunc(&p.title, w.saturating_sub(2)))]));
+            lines.push(Line::raw(""));
         }
     }
-    f.render_widget(Paragraph::new(lines).block(panel("Agent")).wrap(Wrap { trim: false }), area);
+
+    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+
+    if has_gfx {
+        if let Some((line_idx, col_off, id)) = avatar_slot {
+            if (line_idx as u16) < inner.height && col_off + 2 <= inner.width {
+                graphics::place(
+                    f.buffer_mut(),
+                    Rect { x: inner.x + col_off, y: inner.y + line_idx as u16, width: 2, height: 1 },
+                    id,
+                    BG_SURFACE,
+                );
+            }
+        }
+    }
 }
 
 fn issue_detail(f: &mut Frame, app: &App, area: Rect) {
     let Some(Row::Issue(i)) = app.selected() else {
-        let q = app.view.settings.triage.join("\n  ");
-        return empty(f, area, "Triage", &format!("Issues from these GitHub searches (settings.json \"triage\"):\n\n  {q}\n\nPress Enter on one to start a mission from it."));
+        let mut lines = vec![
+            Line::from(Span::styled("No issue selected", Style::new().fg(TEXT).bold())),
+            Line::raw(""),
+            Line::from(soft("Issues from your GitHub triage queries (settings.json):")),
+            Line::raw(""),
+        ];
+        for q in &app.view.settings.triage {
+            lines.push(Line::from(vec![Span::styled("  • ", Style::new().fg(ACCENT)), dim(q.clone())]));
+        }
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![keycap("↵"), dim(" start a mission from an issue   "), keycap("R"), dim(" reload")]));
+        return empty(f, area, "Triage", &lines);
     };
+    let focused = !app.wide && app.detail;
     let is = &app.view.issues[i];
+    let age = crate::board::parse_ms(&is.updated_at).map(|at| waited(Some(at), now_ms())).unwrap_or_default();
+    let block = panel("Issue", focused, if age.is_empty() { None } else { Some(Span::styled(format!("updated {age}"), Style::new().fg(DIM).bg(BG_SURFACE))) });
+    let w = block.inner(area).width as usize;
+
     let mut lines = vec![
         Line::from(Span::styled(is.title.clone(), Style::new().fg(TEXT).bold())),
-        Line::from(vec![Span::styled(format!("{}#{}", is.repo, is.number), Style::new().fg(ACCENT)), dim(format!(" · @{}", is.author))]),
-        Line::raw(""),
+        Line::from(vec![
+            Span::styled(format!("{}#{}", is.repo, is.number), Style::new().fg(ACCENT).bold()),
+            dim(format!(" · @{}", is.author)),
+        ]),
     ];
-    for l in is.body.lines().take(60) {
-        lines.push(Line::from(Span::styled(l.to_string(), Style::new().fg(DIM))));
+    if !is.labels.is_empty() {
+        let mut lspans = Vec::new();
+        for l in &is.labels {
+            lspans.push(pill(l, TEXT_SOFT, NEUTRAL_BG));
+            lspans.push(Span::raw(" "));
+        }
+        lines.push(Line::raw(""));
+        lines.push(Line::from(lspans));
     }
-    f.render_widget(Paragraph::new(lines).block(panel("Issue")).wrap(Wrap { trim: false }), area);
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled("─".repeat(w), Style::new().fg(BORDER_SUBTLE))));
+    lines.push(Line::raw(""));
+
+    // Light markdown styling so issue descriptions read cleanly.
+    for raw in is.body.lines().take(60) {
+        let trimmed = raw.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("### ").or_else(|| trimmed.strip_prefix("## ")).or_else(|| trimmed.strip_prefix("# ")) {
+            lines.push(Line::from(Span::styled(rest.to_string(), Style::new().fg(TEXT).bold())));
+        } else if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            let indent = raw.len().saturating_sub(trimmed.len());
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(indent)),
+                Span::styled("• ", Style::new().fg(ACCENT)),
+                soft(rest.to_string()),
+            ]));
+        } else {
+            lines.push(Line::from(soft(raw.to_string())));
+        }
+    }
+    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width.saturating_sub(2));
-    let h = h.min(area.height.saturating_sub(2));
-    Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h }
+    let w = w.min(area.width.saturating_sub(2)).max(10.min(area.width));
+    let h = h.min(area.height.saturating_sub(2)).max(6.min(area.height));
+    Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    }
+}
+
+/// Dims the entire background behind an open modal so the elevated dialog stands out clearly.
+fn apply_scrim(f: &mut Frame, area: Rect) {
+    let buf = f.buffer_mut();
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let cell = &mut buf[(x, y)];
+            cell.set_bg(BG_SCRIM);
+            cell.set_fg(Color::Rgb(54, 60, 80));
+            cell.modifier.remove(Modifier::BOLD);
+        }
+    }
 }
 
 fn dialog(title: &str, color: Color) -> Block<'static> {
     Block::new()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(color))
-        .title(Span::styled(format!(" {title} "), Style::new().fg(color).bold()))
+        .border_style(Style::new().fg(color).bg(BG_ELEVATED))
+        .style(Style::new().bg(BG_ELEVATED))
+        .title(Line::from(vec![
+            Span::styled(" ◆ ", Style::new().fg(color).bg(BG_ELEVATED).bold()),
+            Span::styled(format!("{title} "), Style::new().fg(TEXT).bg(BG_ELEVATED).bold()),
+        ]))
         .padding(Padding::new(2, 2, 1, 0))
 }
 
+/// Styles and pre-wraps captured agent screen lines inside the Question modal so tinted diff
+/// backgrounds stay crisp and full-width even when a long line wraps.
+fn style_screen_lines(screen: &str, w: usize) -> Vec<Line<'static>> {
+    let w = w.max(1);
+    let mut out = Vec::new();
+    for line in screen.lines() {
+        let trimmed = line.trim_start();
+        let (fg, bg, bold) = if trimmed.starts_with('+') && !trimmed.starts_with("+++") {
+            (GREEN, GREEN_BG, false)
+        } else if trimmed.starts_with('-') && !trimmed.starts_with("---") {
+            (RED, RED_BG, false)
+        } else if trimmed.starts_with('⏺') || trimmed.starts_with('●') {
+            (CYAN, BG_BASE, true)
+        } else if trimmed.ends_with('?') {
+            (TEXT, BG_BASE, true)
+        } else {
+            (TEXT_SOFT, BG_BASE, false)
+        };
+        let style = if bold { Style::new().fg(fg).bg(bg).bold() } else { Style::new().fg(fg).bg(bg) };
+        let lead_len = line.len() - trimmed.len();
+        let lead = &line[..lead_len];
+        let wrapped = wrap(trimmed, w.saturating_sub(lead.width().min(w / 2)).max(1));
+        for (idx, chunk) in wrapped.into_iter().enumerate() {
+            let prefix = if idx == 0 { lead.to_string() } else { " ".repeat(lead.width().min(w / 2)) };
+            out.push(pad_line(vec![Span::styled(format!("{prefix}{chunk}"), style)], w, bg));
+        }
+    }
+    out
+}
+
+fn modal_footer(items: &[(&str, &str)], w: usize) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (i, (k, what)) in items.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled("  ", Style::new().bg(BG_ELEVATED)));
+        }
+        spans.push(keycap(k));
+        spans.push(Span::styled(format!(" {what}"), Style::new().fg(DIM).bg(BG_ELEVATED)));
+    }
+    pad_line(spans, w, BG_ELEVATED)
+}
+
 fn modal(f: &mut Frame, m: &Modal, area: Rect) {
+    apply_scrim(f, area);
+
     match m {
         Modal::Help => {
-            let r = centered(area, 72, 30);
-            let rows: &[(&str, &str)] = &[
+            let two_col = area.width >= 106 && area.height >= 20;
+            let (mw, mh) = if two_col { (114, 18) } else { (74, 28) };
+            let r = centered(area, mw, mh);
+            f.render_widget(Clear, r);
+            let blk = dialog("Keyboard shortcuts", ACCENT);
+            let inner = blk.inner(r);
+            f.render_widget(blk, r);
+
+            let [content, foot] = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).areas(inner);
+
+            let left_rows: &[(&str, &str)] = &[
+                ("NAVIGATION", ""),
                 ("1 2 3 / tab", "Missions, Agents, Triage"),
-                ("j k ↑ ↓", "move"),
+                ("j k ↑ ↓", "move selection"),
                 ("n", "new mission"),
                 ("R", "refresh Rex and GitHub"),
-                ("", ""),
-                ("MISSIONS", ""),
-                ("d · e · X", "dispatch, edit the brief, discard (drafts)"),
-                ("f", "give verdicts on the review's findings"),
-                ("s", "send the round to the implementer"),
-                ("r", "start the next review round now"),
-                ("g · G", "go to the implementer, the reviewer"),
-                ("a · c · o", "answer a question, send CI failure, open the PR"),
-                ("x", "close out: panes, worktree, branch"),
+                ("q", "quit"),
                 ("", ""),
                 ("AGENTS", ""),
                 ("↵ · a · s", "go to, answer, say something"),
-                ("c · t · o", "send CI failure, send review threads, open the PR"),
+                ("c · t · o", "send CI failure, threads, open PR"),
                 ("", ""),
                 ("TRIAGE", ""),
-                ("↵ · o", "start a mission from the issue, open it"),
+                ("↵ · o", "start mission from issue, open"),
             ];
-            let lines: Vec<Line> = rows
-                .iter()
-                .map(|(k, v)| {
-                    if v.is_empty() {
-                        Line::from(Span::styled(k.to_string(), Style::new().fg(DIM).bold()))
-                    } else {
-                        Line::from(vec![Span::styled(format!("{k:<14}"), Style::new().fg(ACCENT).bold()), Span::styled(v.to_string(), Style::new().fg(TEXT))])
-                    }
-                })
-                .collect();
-            f.render_widget(Clear, r);
-            f.render_widget(Paragraph::new(lines).block(dialog("Keys", ACCENT)), r);
+            let right_rows: &[(&str, &str)] = &[
+                ("MISSIONS", ""),
+                ("d · e · X", "dispatch, edit brief, discard"),
+                ("f", "give verdicts on findings"),
+                ("s", "send verdict round to implementer"),
+                ("r", "start next review round now"),
+                ("g · G", "go to implementer / reviewer"),
+                ("a · c · o", "answer, send CI failure, open PR"),
+                ("x", "close out panes, worktree, branch"),
+                ("", ""),
+                ("VERDICTS", ""),
+                ("y · n · u", "keep (fix), drop with note, undo"),
+                ("s · esc", "send round, return to missions"),
+            ];
+
+            let build_rows = |rows: &[(&str, &str)], w: usize| -> Vec<Line<'static>> {
+                rows.iter()
+                    .map(|(k, v)| {
+                        if k.is_empty() && v.is_empty() {
+                            Line::raw("")
+                        } else if v.is_empty() {
+                            section_heading(k, None, w, BG_ELEVATED)
+                        } else {
+                            let kw = 13usize;
+                            let pad_k = kw.saturating_sub(k.width() + 2);
+                            Line::from(vec![
+                                keycap(k),
+                                Span::styled(" ".repeat(pad_k + 1), Style::new().bg(BG_ELEVATED)),
+                                Span::styled(trunc(v, w.saturating_sub(kw + 2)), Style::new().fg(TEXT_SOFT).bg(BG_ELEVATED)),
+                            ])
+                        }
+                    })
+                    .collect()
+            };
+
+            if two_col {
+                let [c1, _g, c2] = Layout::horizontal([Constraint::Percentage(49), Constraint::Length(2), Constraint::Percentage(49)]).areas(content);
+                f.render_widget(Paragraph::new(build_rows(left_rows, c1.width as usize)), c1);
+                f.render_widget(Paragraph::new(build_rows(right_rows, c2.width as usize)), c2);
+            } else {
+                let mut all = left_rows.to_vec();
+                all.push(("", ""));
+                all.extend_from_slice(right_rows);
+                f.render_widget(Paragraph::new(build_rows(&all, content.width as usize)), content);
+            }
+
+            let fw = foot.width as usize;
+            let flines = vec![
+                Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
+                modal_footer(&[("esc", "close"), ("?", "close")], fw),
+            ];
+            f.render_widget(Paragraph::new(flines), foot);
         }
         Modal::Confirm { text, .. } => {
-            let r = centered(area, 70, 12);
+            let lines_count = text.lines().count() as u16;
+            let r = centered(area, 68, (lines_count + 7).clamp(9, 15));
             f.render_widget(Clear, r);
-            let mut lines: Vec<Line> = text.lines().map(|l| Line::from(Span::styled(l.to_string(), Style::new().fg(TEXT)))).collect();
-            lines.push(Line::raw(""));
-            lines.push(Line::from(vec![Span::styled("y", Style::new().fg(GREEN).bold()), dim(" yes   "), Span::styled("n", Style::new().fg(RED).bold()), dim(" no")]));
-            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(dialog("Confirm", AMBER)), r);
-        }
-        Modal::Input { title, text, .. } => {
-            let r = centered(area, 72, 9);
-            f.render_widget(Clear, r);
-            let lines = vec![
-                Line::from(vec![Span::styled(text.clone(), Style::new().fg(TEXT)), Span::styled("▏", Style::new().fg(ACCENT))]),
-                Line::raw(""),
-                Line::from(vec![Span::styled("↵", Style::new().fg(ACCENT).bold()), dim(" send   "), Span::styled("alt-↵", Style::new().fg(ACCENT).bold()), dim(" new line   "), Span::styled("esc", Style::new().fg(ACCENT).bold()), dim(" cancel")]),
-            ];
-            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(dialog(title, ACCENT)), r);
-        }
-        Modal::Question { name, screen, options, sel, .. } => {
-            // As tall as what it shows: the screen's lines (wrapped), the choices, the keys.
-            let inner_w = 90u16.min(area.width.saturating_sub(2)).saturating_sub(6) as usize;
-            let wrapped: usize = screen.lines().map(|l| l.width().max(1).div_ceil(inner_w.max(1))).sum();
-            let want = (wrapped + options.len() + 7) as u16;
-            let r = centered(area, 90, want.min(area.height.saturating_sub(4)));
-            f.render_widget(Clear, r);
-            let blk = dialog(&format!("{name} asks"), AMBER);
+            let blk = dialog("Confirm", AMBER);
             let inner = blk.inner(r);
             f.render_widget(blk, r);
-            let oh = options.len() as u16 + 3;
-            let [top, bottom] = Layout::vertical([Constraint::Min(3), Constraint::Length(oh)]).areas(inner);
-            let screen_lines: Vec<Line> = screen.lines().map(|l| Line::from(Span::styled(l.to_string(), Style::new().fg(TEXT)))).collect();
-            // Its end matters most: keep the last lines in view.
-            let skip = (wrapped as u16).saturating_sub(top.height);
-            f.render_widget(Paragraph::new(screen_lines).wrap(Wrap { trim: false }).scroll((skip, 0)), top);
-            let mut lines = vec![Line::raw("")];
-            if options.is_empty() {
-                lines.push(Line::from(dim("No numbered choices on its screen. s: say something · g: go there")));
-            }
-            for (i, o) in options.iter().enumerate() {
-                let on = i == *sel;
-                lines.push(Line::from(vec![
-                    Span::styled(if on { "❯ " } else { "  " }, Style::new().fg(AMBER)),
-                    Span::styled(format!("{}. {}", o.n, o.label), if on { Style::new().fg(TEXT).bold() } else { Style::new().fg(DIM) }),
-                ]));
-            }
-            lines.push(Line::from(vec![Span::styled("1-9 ↵", Style::new().fg(ACCENT).bold()), dim(" answer   "), Span::styled("s", Style::new().fg(ACCENT).bold()), dim(" say   "), Span::styled("g", Style::new().fg(ACCENT).bold()), dim(" go there   "), Span::styled("esc", Style::new().fg(ACCENT).bold()), dim(" close")]));
-            f.render_widget(Paragraph::new(lines), bottom);
+            let [body, foot] = Layout::vertical([Constraint::Min(2), Constraint::Length(2)]).areas(inner);
+            let lines: Vec<Line> = text.lines().map(|l| Line::from(Span::styled(l.to_string(), Style::new().fg(TEXT).bg(BG_ELEVATED)))).collect();
+            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+            let fw = foot.width as usize;
+            let flines = vec![
+                Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
+                pad_line(
+                    vec![
+                        pill("y", GREEN, GREEN_BG),
+                        Span::styled(" confirm   ", Style::new().fg(TEXT_SOFT).bg(BG_ELEVATED)),
+                        pill("n", RED, RED_BG),
+                        Span::styled(" cancel", Style::new().fg(DIM).bg(BG_ELEVATED)),
+                    ],
+                    fw,
+                    BG_ELEVATED,
+                ),
+            ];
+            f.render_widget(Paragraph::new(flines), foot);
         }
-        Modal::Preview { title, text, targets, sel, scroll } => {
-            let r = centered(area, 100, area.height.saturating_sub(2));
+        Modal::Input { title, text, .. } => {
+            let r = centered(area, 74, 10);
             f.render_widget(Clear, r);
             let blk = dialog(title, ACCENT);
             let inner = blk.inner(r);
             f.render_widget(blk, r);
-            let th = (targets.len() as u16 + 3).min(inner.height / 2);
+            let [input_box, _gap, foot] = Layout::vertical([Constraint::Min(3), Constraint::Length(1), Constraint::Length(2)]).areas(inner);
+            let iw = input_box.width as usize;
+            let mut ilines: Vec<Line<'static>> = Vec::new();
+            let raw_lines: Vec<&str> = if text.is_empty() { vec![""] } else { text.split('\n').collect() };
+            let last_idx = raw_lines.len().saturating_sub(1);
+            for (idx, l) in raw_lines.iter().enumerate() {
+                let mut sp = vec![Span::styled(" ", Style::new().bg(BG_BASE)), Span::styled((*l).to_string(), Style::new().fg(TEXT).bg(BG_BASE))];
+                if idx == last_idx {
+                    sp.push(Span::styled("▏", Style::new().fg(ACCENT).bg(BG_BASE).bold()));
+                }
+                ilines.push(pad_line(sp, iw, BG_BASE));
+            }
+            while ilines.len() < input_box.height as usize {
+                ilines.push(pad_line(vec![], iw, BG_BASE));
+            }
+            f.render_widget(Paragraph::new(ilines).style(Style::new().bg(BG_BASE)), input_box);
+            let fw = foot.width as usize;
+            let flines = vec![
+                Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
+                modal_footer(&[("↵", "send"), ("alt-↵", "new line"), ("esc", "cancel")], fw),
+            ];
+            f.render_widget(Paragraph::new(flines), foot);
+        }
+        Modal::Question { name, screen, options, sel, .. } => {
+            let max_w = 92u16.min(area.width.saturating_sub(2));
+            let inner_w = max_w.saturating_sub(6).max(1) as usize;
+            let wrapped: usize = screen.lines().map(|l| l.width().max(1).div_ceil(inner_w)).sum();
+            let want = (wrapped + options.len() + 10) as u16;
+            let r = centered(area, max_w, want.min(area.height.saturating_sub(2)));
+            f.render_widget(Clear, r);
+            let blk = dialog(&format!("{name} asks"), AMBER);
+            let inner = blk.inner(r);
+            f.render_widget(blk, r);
+
+            let oh = (options.len().max(1) as u16) + 4;
+            let [top, bottom] = Layout::vertical([Constraint::Min(3), Constraint::Length(oh)]).areas(inner);
+            let tw = top.width as usize;
+
+            // Recessed terminal snippet box with pre-wrapped diff syntax highlighting
+            let mut screen_lines = style_screen_lines(screen, tw);
+            let total_screen = screen_lines.len() as u16;
+            while screen_lines.len() < top.height as usize {
+                screen_lines.push(pad_line(vec![], tw, BG_BASE));
+            }
+            let skip = total_screen.saturating_sub(top.height);
+            f.render_widget(Paragraph::new(screen_lines).style(Style::new().bg(BG_BASE)).scroll((skip, 0)), top);
+
+            let bw = bottom.width as usize;
+            let mut lines = vec![Line::raw("")];
+            if options.is_empty() {
+                lines.push(Line::from(dim("No numbered choices detected. Press s to reply or g to jump to the pane.")));
+            }
+            for (i, o) in options.iter().enumerate() {
+                let on = i == *sel;
+                let bg = if on { BG_SELECTED } else { BG_ELEVATED };
+                lines.push(pad_line(
+                    vec![
+                        Span::styled(if on { "▎ " } else { "  " }, Style::new().fg(AMBER).bg(bg).bold()),
+                        Span::styled(
+                            format!(" {} ", o.n),
+                            if on { Style::new().fg(AMBER).bg(AMBER_BG).bold() } else { Style::new().fg(DIM).bg(KEY_BG) },
+                        ),
+                        Span::styled(" ", Style::new().bg(bg)),
+                        Span::styled(
+                            trunc(&o.label, bw.saturating_sub(7)),
+                            if on { Style::new().fg(TEXT).bg(bg).bold() } else { Style::new().fg(TEXT_SOFT).bg(bg) },
+                        ),
+                    ],
+                    bw,
+                    bg,
+                ));
+            }
+            lines.push(Line::from(Span::styled("─".repeat(bw), Style::new().fg(BORDER).bg(BG_ELEVATED))));
+            lines.push(modal_footer(&[("1-9 / ↵", "answer"), ("s", "say"), ("g", "go there"), ("esc", "close")], bw));
+            f.render_widget(Paragraph::new(lines), bottom);
+        }
+        Modal::Preview { title, text, targets, sel, scroll } => {
+            let max_w = 96u16.min(area.width.saturating_sub(2));
+            let inner_w = max_w.saturating_sub(6).max(1) as usize;
+            let wrapped: usize = text.lines().map(|l| l.width().max(1).div_ceil(inner_w)).sum();
+            let want = (wrapped + targets.len().max(1) + 10) as u16;
+            let r = centered(area, max_w, want.clamp(14, area.height.saturating_sub(2)));
+            f.render_widget(Clear, r);
+            let blk = dialog(title, ACCENT);
+            let inner = blk.inner(r);
+            f.render_widget(blk, r);
+            let th = (targets.len().max(1) as u16 + 4).min(inner.height / 2);
             let [top, bottom] = Layout::vertical([Constraint::Min(3), Constraint::Length(th)]).areas(inner);
-            f.render_widget(Paragraph::new(text.clone()).fg(TEXT).wrap(Wrap { trim: false }).scroll((*scroll, 0)), top);
-            let mut lines = vec![Line::from(Span::styled("SEND TO", Style::new().fg(DIM).bold()))];
+            let tw = top.width as usize;
+            let mut preview_lines: Vec<Line<'static>> = text
+                .lines()
+                .map(|l| {
+                    let trimmed = l.trim_start();
+                    let fg = if trimmed.starts_with("FAIL ") { RED } else if trimmed.starts_with("- ") { TEXT } else { TEXT_SOFT };
+                    pad_line(vec![Span::styled(format!(" {l}"), Style::new().fg(fg).bg(BG_BASE))], tw, BG_BASE)
+                })
+                .collect();
+            while preview_lines.len() < top.height as usize {
+                preview_lines.push(pad_line(vec![], tw, BG_BASE));
+            }
+            f.render_widget(Paragraph::new(preview_lines).style(Style::new().bg(BG_BASE)).wrap(Wrap { trim: false }).scroll((*scroll, 0)), top);
+
+            let bw = bottom.width as usize;
+            let mut lines = vec![Line::raw(""), section_heading("SEND TO", None, bw, BG_ELEVATED)];
             for (i, (_, name, note)) in targets.iter().enumerate() {
                 let on = i == *sel;
-                lines.push(Line::from(vec![
-                    Span::styled(if on { "❯ " } else { "  " }, Style::new().fg(ACCENT)),
-                    Span::styled(name.clone(), if on { Style::new().fg(TEXT).bold() } else { Style::new().fg(DIM) }),
-                    dim(format!("  {note}")),
-                ]));
+                let bg = if on { BG_SELECTED } else { BG_ELEVATED };
+                lines.push(pad_line(
+                    vec![
+                        Span::styled(if on { "▎ " } else { "  " }, Style::new().fg(ACCENT).bg(bg)),
+                        Span::styled(name.clone(), if on { Style::new().fg(TEXT).bg(bg).bold() } else { Style::new().fg(TEXT_SOFT).bg(bg) }),
+                        Span::styled(format!("  {note}"), Style::new().fg(DIM).bg(bg)),
+                    ],
+                    bw,
+                    bg,
+                ));
             }
-            lines.push(Line::from(vec![Span::styled("↵", Style::new().fg(ACCENT).bold()), dim(" send   "), Span::styled("e", Style::new().fg(ACCENT).bold()), dim(" edit first   "), Span::styled("space", Style::new().fg(ACCENT).bold()), dim(" scroll   "), Span::styled("esc", Style::new().fg(ACCENT).bold()), dim(" cancel")]));
+            lines.push(Line::from(Span::styled("─".repeat(bw), Style::new().fg(BORDER).bg(BG_ELEVATED))));
+            lines.push(modal_footer(&[("↵", "send"), ("e", "edit first"), ("space", "scroll"), ("esc", "cancel")], bw));
             f.render_widget(Paragraph::new(lines), bottom);
         }
         Modal::Form(form) => {
-            let r = centered(area, 80, 18);
+            let fam = |i: usize| crate::settings::family(form.fields[i].text.split_once(':').map_or("", |x| x.1));
+            let same_fam = fam(crate::app::F_IMPL) == fam(crate::app::F_REVIEW);
+            let h = if same_fam { 19 } else { 17 };
+            let r = centered(area, 82, h);
             f.render_widget(Clear, r);
+            let blk = dialog("New mission", ACCENT);
+            let inner = blk.inner(r);
+            f.render_widget(blk, r);
+            let [body, foot] = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).areas(inner);
+            let bw = body.width as usize;
+
             let mut lines = Vec::new();
             for (i, fl) in form.fields.iter().enumerate() {
                 let on = i == form.at;
-                let label = Span::styled(format!("{:<13}", fl.label), if on { Style::new().fg(ACCENT).bold() } else { Style::new().fg(DIM) });
-                let value = if fl.choices.is_empty() {
+                let label = Span::styled(
+                    format!("{:<13}", fl.label),
+                    if on { Style::new().fg(ACCENT).bg(BG_ELEVATED).bold() } else { Style::new().fg(DIM).bg(BG_ELEVATED) },
+                );
+                let field_w = bw.saturating_sub(13);
+                if fl.choices.is_empty() {
                     let hint = match (i, fl.text.is_empty()) {
-                        (crate::app::F_BRANCH, true) => "from the title",
+                        (crate::app::F_BRANCH, true) => "derived from title",
                         (crate::app::F_REPO, true) => "owner/name",
                         (crate::app::F_SOURCE, true) => "issue link or ticket key (optional)",
                         _ => "",
                     };
-                    let mut v = vec![Span::styled(fl.text.clone(), Style::new().fg(TEXT))];
+                    let well_bg = if on { BG_BASE } else { BG_SURFACE };
+                    let mut spans = vec![label, Span::styled(" ", Style::new().bg(well_bg))];
+                    let shown = trunc(&fl.text, field_w.saturating_sub(3));
+                    let mut inside_w = 1 + shown.width();
+                    spans.push(Span::styled(shown, Style::new().fg(if on { TEXT } else { TEXT_SOFT }).bg(well_bg)));
                     if on {
-                        v.push(Span::styled("▏", Style::new().fg(ACCENT)));
+                        spans.push(Span::styled("▏", Style::new().fg(ACCENT).bg(well_bg).bold()));
+                        inside_w += 1;
                     }
                     if !hint.is_empty() {
-                        v.push(dim(hint.to_string()));
+                        let htxt = trunc(hint, field_w.saturating_sub(inside_w + 1));
+                        inside_w += htxt.width();
+                        spans.push(Span::styled(htxt, Style::new().fg(FAINT).bg(well_bg)));
                     }
-                    v
+                    if inside_w < field_w {
+                        spans.push(Span::styled(" ".repeat(field_w - inside_w), Style::new().bg(well_bg)));
+                    }
+                    lines.push(Line::from(spans));
                 } else {
-                    let fam = crate::settings::family(fl.text.split_once(':').map_or("", |x| x.1));
-                    vec![
-                        Span::styled(if on { "‹ " } else { "  " }, Style::new().fg(ACCENT)),
-                        Span::styled(fl.text.clone(), Style::new().fg(TEXT).bold()),
-                        Span::styled(if on { " ›" } else { "  " }, Style::new().fg(ACCENT)),
-                        dim(format!("  {fam}")),
-                    ]
-                };
-                let mut spans = vec![label];
-                spans.extend(value);
-                lines.push(Line::from(spans));
+                    let f_name = fam(i);
+                    let well_bg = if on { BG_SELECTED } else { BG_SURFACE };
+                    let f_pill = pill(f_name, DIM, NEUTRAL_BG);
+                    let val_s = fl.text.clone();
+                    let mut spans = vec![
+                        label,
+                        Span::styled(if on { " ‹ " } else { "   " }, Style::new().fg(ACCENT).bg(well_bg).bold()),
+                        Span::styled(val_s.clone(), Style::new().fg(TEXT).bg(well_bg).bold()),
+                        Span::styled(if on { " › " } else { "   " }, Style::new().fg(ACCENT).bg(well_bg).bold()),
+                    ];
+                    let used = 6 + val_s.width();
+                    let gap = field_w.saturating_sub(used + f_pill.width() + 1);
+                    if gap > 0 {
+                        spans.push(Span::styled(" ".repeat(gap), Style::new().bg(well_bg)));
+                    }
+                    spans.push(f_pill);
+                    spans.push(Span::styled(" ", Style::new().bg(well_bg)));
+                    lines.push(Line::from(spans));
+                }
                 lines.push(Line::raw(""));
             }
-            let fam = |i: usize| crate::settings::family(form.fields[i].text.split_once(':').map_or("", |x| x.1));
-            if fam(crate::app::F_IMPL) == fam(crate::app::F_REVIEW) {
-                lines.push(Line::from(Span::styled("The reviewer is of the same model family as the implementer.", Style::new().fg(AMBER))));
+            if same_fam {
+                lines.push(pad_line(
+                    vec![
+                        Span::styled("▎ ", Style::new().fg(AMBER).bg(AMBER_BG).bold()),
+                        Span::styled("Reviewer uses the same model family as the implementer.", Style::new().fg(AMBER).bg(AMBER_BG)),
+                    ],
+                    bw,
+                    AMBER_BG,
+                ));
             }
-            lines.push(Line::from(vec![Span::styled("tab", Style::new().fg(ACCENT).bold()), dim(" next   "), Span::styled("← →", Style::new().fg(ACCENT).bold()), dim(" choose   "), Span::styled("ctrl-s", Style::new().fg(ACCENT).bold()), dim(" write the brief   "), Span::styled("esc", Style::new().fg(ACCENT).bold()), dim(" cancel")]));
-            f.render_widget(Paragraph::new(lines).block(dialog("New mission", ACCENT)), r);
+            f.render_widget(Paragraph::new(lines), body);
+
+            let fw = foot.width as usize;
+            let flines = vec![
+                Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
+                modal_footer(&[("tab", "next"), ("← →", "choose"), ("ctrl-s", "write brief"), ("esc", "cancel")], fw),
+            ];
+            f.render_widget(Paragraph::new(flines), foot);
         }
     }
 }
@@ -666,6 +1659,7 @@ mod tests {
     use crate::github::Pr;
     use crate::mission::{Judged, Mission, Next, Role, Status};
     use crate::rounds::{Comment, Thread};
+    use crossterm::event::{KeyCode, KeyEvent};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn screen(app: &mut App, w: u16, h: u16) -> String {
@@ -700,7 +1694,7 @@ mod tests {
         assert!(s.contains("Mission control") && s.contains("2 need you"));
         assert!(s.contains("Retry webhook deliveries") && s.contains("Verdicts"));
         assert!(s.contains("FINDINGS · 2") && s.contains("reason: the name matches the public API"));
-        app.on_key(crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char('2')));
+        app.on_key(KeyEvent::from(KeyCode::Char('2')));
         let s = screen(&mut app, 140, 36);
         if std::env::var("SHOW").is_ok() {
             println!("{s}");
@@ -711,9 +1705,45 @@ mod tests {
     #[test]
     fn draws_narrow_without_overflowing() {
         let mut app = demo();
-        for w in [40, 60, 80] {
+        for w in [40, 60, 72, 80] {
             let s = screen(&mut app, w, 24);
             assert!(s.lines().all(|l| l.width() <= w as usize));
         }
+        // Narrow header keeps the attention count and connection dot, and footer keeps `? help`.
+        let s72 = screen(&mut app, 72, 24);
+        let first = s72.lines().next().unwrap_or("");
+        let last = s72.lines().last().unwrap_or("");
+        assert!(first.contains("◆ 2") && first.contains("●"), "narrow header lost status: {first}");
+        assert!(last.contains("? ") && last.contains("help"), "narrow footer clipped help: {last}");
+    }
+
+    #[test]
+    fn modals_render_cleanly_at_wide_and_80x24() {
+        for (w, h) in [(150, 40), (80, 24)] {
+            for key in [KeyCode::Char('?'), KeyCode::Char('n'), KeyCode::Char('x')] {
+                let mut app = demo();
+                app.on_key(KeyEvent::from(key));
+                let s = screen(&mut app, w, h);
+                assert!(s.lines().all(|l| l.width() <= w as usize));
+            }
+        }
+    }
+
+    #[test]
+    fn selection_does_not_shift_row_text() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = crate::demo::view();
+        let s = screen(&mut app, 140, 36);
+        let list_col = |needle: &str| {
+            s.lines()
+                .filter_map(|l| l.find(needle).map(|idx| l[..idx].width()))
+                .min()
+                .unwrap()
+        };
+        // Selected first mission and unselected second mission start at the exact same column in the list pane.
+        let c1 = list_col("Retry webhook deliveries");
+        let c2 = list_col("Fix export rounding for invoices");
+        assert_eq!(c1, c2, "selected mission shifted horizontally ({c1} vs {c2})");
     }
 }

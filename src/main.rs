@@ -6,6 +6,7 @@ mod board;
 mod demo;
 mod engine;
 mod github;
+mod graphics;
 mod mission;
 mod rex;
 mod rounds;
@@ -103,12 +104,19 @@ async fn main() -> Result<()> {
         app.toast(p, true);
     }
     let mut terminal = ratatui::init();
+    app.graphics = graphics::Graphics::detect();
+    if let Some(g) = &mut app.graphics {
+        g.flush();
+    }
     let mut events = EventStream::new();
     let mut frame = tokio::time::interval(Duration::from_millis(120));
     let mut reported: Option<usize> = None;
     let result: Result<()> = async {
         loop {
             terminal.draw(|f| ui::draw(f, &mut app))?;
+            if let Some(g) = &mut app.graphics {
+                g.flush();
+            }
             if reported != Some(app.view.needs) {
                 reported = Some(app.view.needs);
                 report(app.view.needs);
@@ -126,6 +134,9 @@ async fn main() -> Result<()> {
             if let Some(o) = app.outside.take() {
                 if view.has_changed().unwrap_or(false) {
                     app.view = view.borrow_and_update().clone();
+                }
+                if let Some(g) = &mut app.graphics {
+                    g.clear();
                 }
                 // The editor runs in this terminal; the event reader pauses meanwhile.
                 drop(events);
@@ -149,6 +160,10 @@ async fn main() -> Result<()> {
                 }
                 terminal = ratatui::init();
                 terminal.clear()?;
+                if let Some(g) = &mut app.graphics {
+                    g.ensure_static();
+                    g.flush();
+                }
                 events = EventStream::new();
                 reported = None;
             }
@@ -158,6 +173,9 @@ async fn main() -> Result<()> {
         }
     }
     .await;
+    if let Some(g) = &mut app.graphics {
+        g.clear();
+    }
     ratatui::restore();
     let mut out = std::io::stdout();
     let _ = write!(out, "\x1b]7501;state=clear:app=rex-orchestrator\x1b\\");
@@ -171,11 +189,18 @@ async fn run_demo() -> Result<()> {
     let mut app = App::new(tx);
     app.view = demo::view();
     let mut terminal = ratatui::init();
+    app.graphics = graphics::Graphics::detect();
+    if let Some(g) = &mut app.graphics {
+        g.flush();
+    }
     let mut events = EventStream::new();
     let mut frame = tokio::time::interval(Duration::from_millis(120));
     let result: Result<()> = async {
         loop {
             terminal.draw(|f| ui::draw(f, &mut app))?;
+            if let Some(g) = &mut app.graphics {
+                g.flush();
+            }
             tokio::select! {
                 Some(ev) = events.next() => if let Event::Key(k) = ev? {
                     if k.kind != KeyEventKind::Release {
@@ -192,6 +217,9 @@ async fn run_demo() -> Result<()> {
         }
     }
     .await;
+    if let Some(g) = &mut app.graphics {
+        g.clear();
+    }
     ratatui::restore();
     result
 }

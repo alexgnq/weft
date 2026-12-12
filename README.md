@@ -7,22 +7,20 @@ You keep or drop each finding, and it sends the round back. It's ready when CI i
 finding has your verdict.
 
 ```
- ◆ Mission control   1 Missions 3   2 Agents 5   3 Triage 12              2 need you  ● Rex
-──────────────────────────────────────────────────────────────────────────────────────────────
-╭ Missions ─────────────────────────────────╮╭ Mission ─────────────────────────────────────────╮
-│  NEEDS YOU · 1                            ││ Retry webhook deliveries               Verdicts  │
-│ ▌ Retry webhook deliveries     Verdicts   ││ acme/billing-api · 467-retry-webhooks · round 1  │
-│   ○ ✓ acme/billing-api #467 ✓ r1          ││ ▶ 1 finding needs a verdict                      │
-│                                           ││ PR          #467 ✓ success  ✎ 2 open threads     │
-│  IN FLIGHT · 2                            ││ Implementer ○ claude:opus  idle                  │
-│   Usage alerts per plan        Building   ││ Reviewer    ✓ codex:gpt-6.2-sol  done            │
-│   ⠴ acme/billing-api                      ││ FINDINGS · 2                                     │
-│   Export rounding               Review    ││  ? ---- src/retry.rs:42  @octo-reviewer          │
-│   ✓ ⠴ acme/billing-api #470 ● r2          ││     major: the backoff never caps, so a dead…    │
-│                                           ││  ✗ drop src/lib.rs:42  @octo-reviewer            │
-│                                           ││     reason: the name matches the public API      │
-╰───────────────────────────────────────────╯╰──────────────────────────────────────────────────╯
- f verdicts  s send round  r review  g go  a answer  o PR  x close out  ? help
+ ◆ rexo   1 Missions 3   2 Agents 5   3 Triage 12                         ◆ 2 need you  ● Rex
+──────────━━━━━━━━━━━━────────────────────────────────────────────────────────────────────────
+╭ ▪ Missions ────────────────────── 3 active ╮ ╭ ▪ Retry webhook deliveries ─────── Verdicts ╮
+│ NEEDS YOU · 1 ──────────────────────────── │ │ acme/billing-api · 467-retry-webhooks · r1  │
+│ ▎ Retry webhook deliveries        Verdicts │ │ ✓ Draft ─ ✓ Build ─ ✓ Review ─ ● Verdicts   │
+│ ▎ ○ ✓ acme/billing-api #467 ✓ · r1         │ │ ▎ 1 finding needs a verdict      f verdicts │
+│                                            │ │ PR          #467 ✓ passing  ✎ 2 open        │
+│ IN FLIGHT · 2 ──────────────────────────── │ │ Implementer ○ claude:opus  idle             │
+│   Usage alerts per plan           Building │ │ Reviewer    ✓ codex:gpt-6.2-sol  done       │
+│   ⠴ acme/billing-api                       │ │ FINDINGS · 2  1 keep · 1 drop · 1 pending   │
+│   Export rounding                   Review │ │  ? ---- src/retry.rs:42  @octo-reviewer     │
+│   ✓ ⠴ acme/billing-api #470 ● · r2         │ │     major: the backoff never caps, so a…    │
+╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────────╯
+ f verdicts  s send round  r review  g go  a answer  o PR  x close out                 ? help
 ```
 
 - **Missions** move through Draft, Building, Review, Verdicts, Fixing and Ready to Merged. What
@@ -59,7 +57,9 @@ require("orchestrator").setup{ root = "~/code/rex-orchestrator" }
 
 **⌘⇧O** opens mission control beside the focused pane, or goes to it when it's open. You can
 also run `target/release/rexo` in any Rex pane. `rexo --demo` shows it on made-up missions and
-agents, without touching Rex or GitHub.
+agents, without touching Rex or GitHub. In Kitty-graphics-capable terminals like Rex, small header
+and agent icons render via the Kitty graphics protocol; set `REXO_NO_GRAPHICS=1` to use plain
+Unicode fallbacks instead.
 
 ## Use
 

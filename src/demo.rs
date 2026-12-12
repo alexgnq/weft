@@ -177,8 +177,8 @@ fn hex(c: Color, default: &str) -> String {
     }
 }
 
-const BG: &str = "#14151f";
-const FG: &str = "#dcdff0";
+const BG: &str = "#0f1117";
+const FG: &str = "#e8ecf8";
 
 /// A frame as HTML: one <pre>, a <span> per run of cells that look alike.
 pub fn html(buf: &Buffer) -> String {
@@ -259,6 +259,10 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         ("triage", 150, 40, vec![Char('3')]),
         ("new-mission", 150, 40, vec![Char('3'), Enter]),
         ("narrow", 72, 34, vec![]),
+        ("help", 150, 40, vec![Char('?')]),
+        ("input", 150, 40, vec![Char('f'), Char('n')]),
+        ("preview", 150, 40, vec![]),
+        ("confirm", 150, 40, vec![Char('x')]),
     ];
     let mut out = Vec::new();
     for (name, w, h, keys) in shots {
@@ -274,6 +278,13 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
                     crate::rounds::Choice { n: 2, label: "Yes, allow all edits during this session".into(), selected: false },
                     crate::rounds::Choice { n: 3, label: "No, and tell Claude what to do differently".into(), selected: false },
                 ],
+            });
+        } else if name == "preview" {
+            app.on_key(crossterm::event::KeyEvent::from(Char('2')));
+            app.on_msg(crate::engine::UiMsg::Preview {
+                title: "Send CI failure for acme/web#1204".into(),
+                text: "CI failed on https://github.com/acme/web/pull/1204:\n\n- test / unit (https://github.com/acme/web/actions/runs/9102)\n  FAIL src/auth/sso.test.ts\n  Expected callback timeout to be 15000ms, received 5000ms\n\nFix the failing test, rerun the suite, and push.".into(),
+                url: "https://github.com/acme/web/pull/1204".into(),
             });
         }
         let path = dir.join(format!("{name}.html"));

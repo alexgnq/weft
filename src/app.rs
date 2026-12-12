@@ -109,6 +109,7 @@ pub struct App {
     pub started: Instant,
     pub quit: bool,
     pub wide: bool,
+    pub graphics: Option<crate::graphics::Graphics>,
     tx: mpsc::UnboundedSender<Cmd>,
     triage_loaded: bool,
 }
@@ -127,6 +128,7 @@ impl App {
             started: Instant::now(),
             quit: false,
             wide: true,
+            graphics: None,
             tx,
             triage_loaded: false,
         }

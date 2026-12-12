@@ -18,6 +18,7 @@ so a full-screen terminal app does both.
 | `src/urls.rs`, `src/rounds.rs` | PR links in terminal text; messages for agents; reading an agent's choices (pure) |
 | `src/settings.rs` | settings.json, agent profiles, model families (pure) |
 | `src/app.rs`, `src/ui.rs` | Keys and drawing |
+| `src/graphics.rs` | Kitty graphics protocol (`U=1`) detection, procedural RGBA icons/bars, plain-cell fallback |
 | `lua/orchestrator.lua` | The one palette action, Mission Control (⌘⇧O): open or go to the pane labelled `mission control` |
 
 ## Files
@@ -33,16 +34,28 @@ All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
 
 ## Views
 
-- **Missions**: sections Needs you, In flight, Done (closed out). Each row shows the stage, the
-  agents' states (spinner working, ◆ asking, ✓ done, ○ idle), the repo, the PR with its CI, the
-  round, and what it needs. The detail shows the PR, both agents and their messages, the worktree,
-  the brief, the open findings with their verdicts, and the log.
-- **Agents**: per session (this one first), each agent and the PRs it created, with a column each.
-  Agents that ask come first, the one that has waited longest first.
+- **Missions**: sections Needs you, In flight, Done (closed out). Each row shows the stage pill,
+  the agents' states (spinner working, ◆ asking, ✓ done, ○ idle), the repo, the PR with its CI,
+  the round, and what it needs. The detail shows a lifecycle pipeline (`Draft → Build → Review →
+  Verdicts → Fix → Ready`), an action callout when attention is needed, the PR, both agents and
+  their messages, the worktree, the brief, open findings with a breakdown bar and verdicts, and
+  the log.
+- **Agents**: per session (this one first), each agent and the PRs it created, with a column pill
+  each. Agents that ask come first, the one that has waited longest first.
 - **Triage**: issues from settings' `triage` searches, loaded when the view first opens and with `R`.
 
 The layout is two panes from 100 columns. Below that it shows one: the list, or with Enter the
-detail.
+detail (Esc returns). Surfaces use four dark tones (canvas, panel, elevated modal over a dimmed
+backdrop scrim, and full-width selection highlight with a fixed two-column left gutter so moving
+selection never shifts row text). The footer adapts to terminal width and keeps `? help` pinned
+right.
+
+At startup `rexo` probes Kitty graphics protocol support (`a=q`) with a short timeout. When the
+terminal answers `OK` (Rex / libghostty does), `src/graphics.rs` uploads small procedural RGBA
+images using `U=1` virtual placements and places them via Unicode placeholders (`U+10EEEE`) for
+the header mark, agent avatars, and the mission findings breakdown bar. Set `REXO_NO_GRAPHICS=1`
+to disable graphics and use the plain-Unicode fallbacks (also used automatically in non-Kitty
+terminals and headless frame captures).
 
 ## Missions
 
