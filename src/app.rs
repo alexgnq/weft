@@ -109,6 +109,7 @@ pub struct App {
     pub started: Instant,
     pub quit: bool,
     pub wide: bool,
+    pub graphics: Option<crate::graphics::Graphics>,
     tx: mpsc::UnboundedSender<Cmd>,
     triage_loaded: bool,
 }
@@ -127,6 +128,7 @@ impl App {
             started: Instant::now(),
             quit: false,
             wide: true,
+            graphics: None,
             tx,
             triage_loaded: false,
         }
@@ -146,7 +148,7 @@ impl App {
     pub fn mission_rows(&self) -> Vec<Row> {
         let ms = &self.view.missions;
         let done = |m: &MissionView| m.m.closed_out;
-        let needs = |m: &MissionView| !done(m) && m.status.needs.is_some();
+        let draft = |m: &MissionView| !done(m) && m.status.stage == Stage::Draft;
         let mut rows = Vec::new();
         let section = |title: &str, f: &dyn Fn(&MissionView) -> bool, rows: &mut Vec<Row>| {
             let idx: Vec<usize> = (0..ms.len()).filter(|&i| f(&ms[i])).collect();
@@ -155,8 +157,9 @@ impl App {
                 rows.extend(idx.into_iter().rev().map(Row::Mission));
             }
         };
-        section("Needs you", &|m| needs(m), &mut rows);
-        section("In flight", &|m| !done(m) && !needs(m), &mut rows);
+        section("Needs you", &|m| m.needs_you(), &mut rows);
+        section("In flight", &|m| !done(m) && !draft(m) && !m.needs_you(), &mut rows);
+        section("Drafts", &|m| draft(m), &mut rows);
         section("Done", &|m| done(m), &mut rows);
         if rows.is_empty() {
             rows.push(Row::Note("No missions yet. Press n to start one, or pick an issue in Triage.".into()));
@@ -413,7 +416,7 @@ impl App {
                 Some(u) => self.send(Cmd::Open { url: u }),
                 None => self.toast("No PR yet", true),
             },
-            KeyCode::Char('x') if !m.m.closed_out => self.modal = Some(Modal::Confirm {
+            KeyCode::Char('x') if m.m.dispatched && !m.m.closed_out => self.modal = Some(Modal::Confirm {
                 text: format!(
                     "Close out \"{}\"? Its panes close, the worktree {} goes (if it's clean), and the branch goes if the PR merged.",
                     m.m.title, m.m.worktree

@@ -105,6 +105,25 @@ pub struct MissionView {
     pub reviewer: Option<String>,
 }
 
+impl MissionView {
+    /// The mission waits on the person: not a draft, not closed out.
+    pub fn needs_you(&self) -> bool {
+        !self.m.closed_out && self.status.stage != Stage::Draft && self.status.stage != Stage::Closed && self.status.needs.is_some()
+    }
+}
+
+/// What needs the person, each thing once: missions that need them, then blocked agents and PRs
+/// that need them and belong to no open mission (those show on the mission already).
+pub fn needs_count(sessions: &[SessionView], missions: &[MissionView]) -> usize {
+    let open: Vec<&MissionView> = missions.iter().filter(|m| !m.m.closed_out).collect();
+    let in_mission_block = |b: &str| open.iter().any(|m| [&m.m.implementer.block, &m.m.reviewer.block].iter().any(|x| x.as_deref() == Some(b)));
+    let in_mission_pr = |u: &str| open.iter().any(|m| m.m.pr.as_deref() == Some(u));
+    let groups = || sessions.iter().flat_map(|s| &s.groups);
+    missions.iter().filter(|m| m.needs_you()).count()
+        + groups().filter_map(|g| g.agent.as_ref()).filter(|a| a.status.as_deref() == Some("blocked") && !in_mission_block(&a.block)).count()
+        + groups().flat_map(|g| &g.cards).filter(|c| c.column == board::Column::Needs && !in_mission_pr(&c.pr.url)).count()
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     pub own_session: Option<String>,
@@ -1554,14 +1573,11 @@ impl Core {
         // Mission control's own session first.
         panes.sort_by_key(|(sid, _)| Some(sid) != own.as_ref());
         let mut sessions = Vec::new();
-        let mut needs = 0;
         for (sid, ps) in &panes {
             let Some(s) = self.world.sessions.iter().find(|s| &s.id == sid) else { continue };
             let entries = self.saved.found.get(sid);
             let prs: Vec<(&Pr, &Entry)> = entries.map(|f| f.iter().filter_map(|(u, e)| self.info_of(u).map(|p| (p, e))).collect()).unwrap_or_default();
             let (groups, older) = board::groups_of(board::Input { panes: ps, prs, branch_pr: &self.branch_pr, names: &self.saved.names, now });
-            needs += groups.iter().filter(|g| g.agent.as_ref().and_then(|a| a.status.as_deref()) == Some("blocked")).count();
-            needs += groups.iter().flat_map(|g| &g.cards).filter(|c| c.column == board::Column::Needs).count();
             sessions.push(SessionView { id: s.id.clone(), short: short_id(&s.id), label: s.label.clone(), groups, older });
         }
         let missions: Vec<MissionView> = self
@@ -1583,7 +1599,7 @@ impl Core {
                 MissionView { status, m: m.clone(), pr, threads, implementer: i, reviewer: r }
             })
             .collect();
-        needs += missions.iter().filter(|m| m.status.needs.is_some() && m.status.stage != Stage::Closed && m.status.stage != Stage::Draft).count();
+        let needs = needs_count(&sessions, &missions);
         let next = View {
             own_session: own,
             sessions,

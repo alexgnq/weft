@@ -3,30 +3,28 @@
 A terminal app for running coding agents in [Rex](https://www.superlogical.com/rex/). A **mission**
 is one change, from an issue to a merged PR. Mission control writes the brief and makes a worktree.
 It starts an implementer agent, finds its PR, and has an agent from another model family review it.
-You keep or drop each finding, and it sends the round back. It's ready when CI is green and every
-finding has your verdict.
+You mark each finding fix or drop, and it sends the round back. It's ready when CI is green and
+every finding has your verdict.
 
 ```
- ◆ Mission control   1 Missions 3   2 Agents 5   3 Triage 12              2 need you  ● Rex
-──────────────────────────────────────────────────────────────────────────────────────────────
-╭ Missions ─────────────────────────────────╮╭ Mission ─────────────────────────────────────────╮
-│  NEEDS YOU · 1                            ││ Retry webhook deliveries               Verdicts  │
-│ ▌ Retry webhook deliveries     Verdicts   ││ acme/billing-api · 467-retry-webhooks · round 1  │
-│   ○ ✓ acme/billing-api #467 ✓ r1          ││ ▶ 1 finding needs a verdict                      │
-│                                           ││ PR          #467 ✓ success  ✎ 2 open threads     │
-│  IN FLIGHT · 2                            ││ Implementer ○ claude:opus  idle                  │
-│   Usage alerts per plan        Building   ││ Reviewer    ✓ codex:gpt-6.2-sol  done            │
-│   ⠴ acme/billing-api                      ││ FINDINGS · 2                                     │
-│   Export rounding               Review    ││  ? ---- src/retry.rs:42  @octo-reviewer          │
-│   ✓ ⠴ acme/billing-api #470 ● r2          ││     major: the backoff never caps, so a dead…    │
-│                                           ││  ✗ drop src/lib.rs:42  @octo-reviewer            │
-│                                           ││     reason: the name matches the public API      │
-╰───────────────────────────────────────────╯╰──────────────────────────────────────────────────╯
- f verdicts  s send round  r review  g go  a answer  o PR  x close out  ? help
+ ◆ Mission control │ 1 Missions 6  2 Agents 5  3 Triage 4                ◆ 4 need you  ● Rex
+─────────────────────━━━━━━━━━━━━────────────────────────────────────────────────────────────
+╭ ▪ Missions ────────────────────── 6 active ╮ ╭ Mission ───────────────────────────────────╮
+│ NEEDS YOU · 5 ──────────────────────────── │ │ Retry webhook deliveries                   │
+│ ▎ Retry webhook deliveries        Verdicts │ │ acme/billing-api · 467-retry-webhooks ←main│
+│ ▎ acme/billing-api #467 · CI ✓ · r1 · 1…   │ │ ✓ Brief ── ✓ Build ── ◉ Verdicts r1 ↻ ── … │
+│   Fix export rounding for invoices Building│ │ ▎ 1 finding needs a verdict     f verdicts │
+│   acme/billing-api · ◆ The implementer a…  │ │ PR          #467 ✓ success  ✎ 3 open       │
+│                                            │ │ Implementer ○ claude:opus  idle            │
+│ IN FLIGHT · 1 ──────────────────────────── │ │ Reviewer    ✓ codex:gpt-6.2-sol  done      │
+│   Usage alerts per plan             Review │ │ FINDINGS · 3  1 fix · 1 drop · 1 pending   │
+│   acme/billing-api #470 · CI … · r2 · ⠋ …  │ │  · pending  src/retry.rs:42 @octo-reviewer │
+╰────────────────────────────────────────────╯ ╰────────────────────────────────────────────╯
+ f verdicts  r review  g go  o PR  x close out                                        ? help
 ```
 
-- **Missions** move through Draft, Building, Review, Verdicts, Fixing and Ready to Merged. What
-  needs you comes first.
+- **Missions** move through Brief, Build, the repeating Review / Verdicts / Fixing loop, and Ready
+  to Merged (or Closed out). What needs you comes first.
 - **Agents**: every coding agent in every Rex session, with the PRs it made (Needs you, In review,
   Ready, Merged). Answer an agent's question from here, say something to it, or send it a CI
   failure or its PR's review threads.
@@ -59,7 +57,9 @@ require("orchestrator").setup{ root = "~/code/rex-orchestrator" }
 
 **⌘⇧O** opens mission control beside the focused pane, or goes to it when it's open. You can
 also run `target/release/rexo` in any Rex pane. `rexo --demo` shows it on made-up missions and
-agents, without touching Rex or GitHub.
+agents, without touching Rex or GitHub. In Kitty-graphics-capable terminals like Rex, small header
+and agent icons render via the Kitty graphics protocol; set `REXO_NO_GRAPHICS=1` to use plain
+Unicode fallbacks instead.
 
 ## Use
 
@@ -73,15 +73,16 @@ agents, without touching Rex or GitHub.
 **A mission, step by step:**
 
 1. Press `n`, or Enter on an issue in Triage. Fill in the title and repo, and pick the implementer
-   and reviewer. The reviewer defaults to another model family than the implementer.
+   and reviewer. The reviewer is picked automatically from another model family than the
+   implementer (marked `auto · other family` until you choose one yourself).
 2. The brief opens in your editor (`$VISUAL`, `$EDITOR` or `editor` in settings). Fill in Why,
    Work and Done when, save, and confirm.
 3. A worktree on a new branch from `origin/<default branch>` opens in a new window of this session,
    with the implementer reading the brief. When it opens its PR (or prints `READY <url>`), the
    reviewer starts in a split below it.
-4. Press `f` and keep (`y`) or drop (`n`, with a reason) each finding, then `s` to send the round.
-   The implementer fixes what you kept, replies on the dropped threads, and pushes. The reviewer
-   reviews again, for up to four rounds before it asks you.
+4. Press `f` and mark each finding fix (`y`) or drop (`n`, with a reason), then `s` to send the
+   round. The implementer fixes what you marked fix, replies on the dropped threads, and pushes. The
+   reviewer reviews again, for up to four rounds before it asks you.
 5. **Ready** means CI is green, the reviewer has reviewed the latest commit, and every thread is
    resolved. Merging stays yours. `x` closes the panes, removes the worktree, and deletes the
    branch once it's merged.
