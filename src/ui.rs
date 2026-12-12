@@ -198,20 +198,24 @@ fn list(f: &mut Frame, app: &App, area: Rect) {
     let mut k = 0;
     let mut items = Vec::new();
     for (i, r) in rows.iter().enumerate() {
+        let mut on = false;
         if r.selectable() {
             if k == sel {
                 state.select(Some(i));
+                on = true;
             }
             k += 1;
         }
-        items.push(ListItem::new(row_text(app, r, w)));
+        // The row's own background, under its spans: a stage chip keeps its colour when selected.
+        let item = ListItem::new(row_text(app, r, w));
+        items.push(if on { item.style(Style::new().bg(SEL_BG)) } else { item });
     }
     let title = match app.tab {
         Tab::Missions => "Missions",
         Tab::Agents => "Agents",
         Tab::Triage => "Issues to triage",
     };
-    let list = List::new(items).block(panel(title)).highlight_style(Style::new().bg(SEL_BG)).highlight_symbol("▌");
+    let list = List::new(items).block(panel(title)).highlight_symbol(Span::styled("▌", Style::new().fg(ACCENT)));
     f.render_stateful_widget(list, area, &mut state);
 }
 
@@ -558,16 +562,21 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(dialog(title, ACCENT)), r);
         }
         Modal::Question { name, screen, options, sel, .. } => {
-            let r = centered(area, 90, area.height.saturating_sub(4));
+            // As tall as what it shows: the screen's lines (wrapped), the choices, the keys.
+            let inner_w = 90u16.min(area.width.saturating_sub(2)).saturating_sub(6) as usize;
+            let wrapped: usize = screen.lines().map(|l| l.width().max(1).div_ceil(inner_w.max(1))).sum();
+            let want = (wrapped + options.len() + 7) as u16;
+            let r = centered(area, 90, want.min(area.height.saturating_sub(4)));
             f.render_widget(Clear, r);
             let blk = dialog(&format!("{name} asks"), AMBER);
             let inner = blk.inner(r);
             f.render_widget(blk, r);
             let oh = options.len() as u16 + 3;
             let [top, bottom] = Layout::vertical([Constraint::Min(3), Constraint::Length(oh)]).areas(inner);
-            let screen_lines: Vec<Line> = screen.lines().map(|l| Line::from(Span::styled(l.to_string(), Style::new().fg(DIM)))).collect();
-            let skip = screen_lines.len().saturating_sub(top.height as usize) as u16;
-            f.render_widget(Paragraph::new(screen_lines).scroll((skip, 0)), top);
+            let screen_lines: Vec<Line> = screen.lines().map(|l| Line::from(Span::styled(l.to_string(), Style::new().fg(TEXT)))).collect();
+            // Its end matters most: keep the last lines in view.
+            let skip = (wrapped as u16).saturating_sub(top.height);
+            f.render_widget(Paragraph::new(screen_lines).wrap(Wrap { trim: false }).scroll((skip, 0)), top);
             let mut lines = vec![Line::raw("")];
             if options.is_empty() {
                 lines.push(Line::from(dim("No numbered choices on its screen. s: say something · g: go there")));

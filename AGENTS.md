@@ -14,7 +14,8 @@ Rex is the truth, not memory.
 2. **Logic in the pure modules.** Anything that needs no Rex or GitHub call goes in `mission.rs`,
    `board.rs`, `urls.rs`, `rounds.rs`, `settings.rs` or `github.rs` (query building and reading),
    with a unit test beside it. Drawing has tests in `ui.rs` on a `TestBackend`: run
-   `SHOW=1 cargo test draws_the_wide -- --nocapture` to see a frame. Done when `cargo test` and
+   `SHOW=1 cargo test draws_the_wide -- --nocapture` to see a frame, or `scripts/shots.sh` for
+   PNGs of the main screens on the demo data (`src/demo.rs`, headless Chrome). Done when `cargo test` and
    `luajit tests/lua_harness.lua` pass and `cargo build` has no warnings.
 3. **Try it** in a Rex session of your own (`rex new <label> -- sleep 3600`), never the person's:
    `rex split -s <yours> --focus=false --env REXO_DIR=<scratch dir> -- target/debug/rexo`. Drive it

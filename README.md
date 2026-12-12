@@ -58,7 +58,8 @@ require("orchestrator").setup{ root = "~/code/rex-orchestrator" }
 ```
 
 **⌘⇧O** opens mission control beside the focused pane, or goes to it when it's open. You can
-also run `target/release/rexo` in any Rex pane.
+also run `target/release/rexo` in any Rex pane. `rexo --demo` shows it on made-up missions and
+agents, without touching Rex or GitHub.
 
 ## Use
 

@@ -3,6 +3,7 @@
 
 mod app;
 mod board;
+mod demo;
 mod engine;
 mod github;
 mod mission;
@@ -24,6 +25,8 @@ const USAGE: &str = "rexo: mission control for coding agents in Rex
 
 Usage:
   rexo            open mission control (best in a Rex pane)
+  rexo --demo     try it with made-up missions and agents (nothing is sent)
+  rexo --demo-html <dir>  write its main screens as HTML
   rexo --version  print the version
 
 Settings: ~/.config/rex/orchestrator/settings.json (see README.md).";
@@ -67,6 +70,14 @@ async fn main() -> Result<()> {
             println!("rexo {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        Some("--demo-html") => {
+            let dir = args.get(1).map(std::path::PathBuf::from).unwrap_or_else(|| ".".into());
+            for f in demo::write_frames(&dir)? {
+                println!("{f}");
+            }
+            return Ok(());
+        }
+        Some("--demo") => return run_demo().await,
         Some(_) => {
             println!("{USAGE}");
             return Ok(());
@@ -152,6 +163,52 @@ async fn main() -> Result<()> {
     let _ = write!(out, "\x1b]7501;state=clear:app=rex-orchestrator\x1b\\");
     let _ = out.flush();
     result
+}
+
+/// The UI on made-up data: keys work, nothing reaches Rex or GitHub.
+async fn run_demo() -> Result<()> {
+    let (tx, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(tx);
+    app.view = demo::view();
+    let mut terminal = ratatui::init();
+    let mut events = EventStream::new();
+    let mut frame = tokio::time::interval(Duration::from_millis(120));
+    let result: Result<()> = async {
+        loop {
+            terminal.draw(|f| ui::draw(f, &mut app))?;
+            tokio::select! {
+                Some(ev) = events.next() => if let Event::Key(k) = ev? {
+                    if k.kind != KeyEventKind::Release {
+                        app.on_key(k);
+                    }
+                },
+                Some(c) = cmds.recv() => app.toast(format!("Demo: would {}", demo_verb(&c)), false),
+                _ = frame.tick() => {}
+            }
+            app.outside = None;
+            if app.quit {
+                return Ok(());
+            }
+        }
+    }
+    .await;
+    ratatui::restore();
+    result
+}
+
+fn demo_verb(c: &Cmd) -> &'static str {
+    match c {
+        Cmd::Focus { .. } => "go to that pane",
+        Cmd::Answer { .. } => "answer",
+        Cmd::Say { .. } => "send that",
+        Cmd::Dispatch { .. } => "dispatch it",
+        Cmd::Review { .. } => "start a review round",
+        Cmd::SendRound { .. } => "send the round",
+        Cmd::CloseOut { .. } => "close it out",
+        Cmd::NewMission(_) => "write the brief",
+        Cmd::Verdict { .. } => "record the verdict",
+        _ => "do that",
+    }
 }
 
 #[cfg(test)]
