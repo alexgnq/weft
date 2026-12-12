@@ -21,12 +21,17 @@ pub struct Item {
 impl MissionView {
     pub fn needs_you(&self) -> bool {
         !self.m.closed_out
-            && !matches!(self.status.stage, Stage::Draft | Stage::Closed)
+            && self.status.stage != Stage::Draft
             && self.status.needs.is_some()
-            && (self.asking().is_some() || !self.pr.as_ref().is_some_and(|p| p.draft))
+            && (matches!(self.status.stage, Stage::Merged | Stage::Closed)
+                || self.asking().is_some()
+                || !self.pr.as_ref().is_some_and(|p| p.draft))
     }
 
     pub fn asking(&self) -> Option<&str> {
+        if self.m.closed_out || matches!(self.status.stage, Stage::Merged | Stage::Closed) {
+            return None;
+        }
         [
             (&self.m.implementer.block, &self.implementer),
             (&self.m.reviewer.block, &self.reviewer),
@@ -39,6 +44,28 @@ impl MissionView {
         })
     }
 
+    pub fn label(&self) -> &'static str {
+        if self.needs_you() {
+            return match self.status.stage {
+                _ if self.asking().is_some() => "Answer",
+                Stage::Merged | Stage::Closed | Stage::Building => "Clean up",
+                Stage::Ready => "Merge",
+                Stage::Fixing if !self.threads.iter().any(|t| !t.resolved) => "Fix CI",
+                _ => "Decide",
+            };
+        }
+        match self.status.stage {
+            Stage::Closed if self.pr.as_ref().is_some_and(|p| p.state == "MERGED") => "Merged",
+            Stage::Closed => "Closed",
+            Stage::Merged => "Merged",
+            _ if self.pr.as_ref().is_some_and(|p| p.draft) => "Draft",
+            Stage::Draft => "Draft",
+            Stage::Building | Stage::Fixing => "Building",
+            Stage::Ci => "CI",
+            _ => "Review",
+        }
+    }
+
     fn request_key(&self) -> String {
         if let Some(block) = self.asking() {
             return format!("ask:{block}");
@@ -49,7 +76,7 @@ impl MissionView {
             Stage::Fixing => "ci",
             Stage::Review => "review",
             Stage::Ready => "ready",
-            Stage::Merged => "finish",
+            Stage::Merged | Stage::Closed => "finish",
             _ => "missing",
         };
         format!("{kind}:{}", self.m.pr.as_ref().unwrap_or(&self.m.id))
@@ -133,6 +160,25 @@ mod tests {
     use crate::demo;
 
     #[test]
+    fn closed_and_merged_prs_need_cleanup_even_if_the_pr_was_a_draft() {
+        for (state, stage, label) in [("CLOSED", Stage::Closed, "Closed"), ("MERGED", Stage::Merged, "Merged")] {
+            let mut m = demo::view().missions.remove(0);
+            let pr = m.pr.as_mut().unwrap();
+            pr.state = state.into();
+            pr.draft = true;
+            m.m.closed_out = false;
+            m.status.stage = stage;
+            m.status.needs = Some(label.into());
+            assert_eq!(m.label(), "Clean up");
+            assert_eq!(queue(&[], std::slice::from_ref(&m), &BTreeMap::new(), 1)[0].target, Target::Change(0));
+            m.m.closed_out = true;
+            m.status.stage = Stage::Closed;
+            assert_eq!(m.label(), label);
+            assert!(queue(&[], &[m], &BTreeMap::new(), 2).is_empty());
+        }
+    }
+
+    #[test]
     fn combines_changes_and_independent_requests_once_across_sessions() {
         let mut v = demo::view();
         let login = v
@@ -182,7 +228,7 @@ mod tests {
             .iter_mut()
             .find(|m| m.m.id == "retry-webhooks")
             .unwrap();
-        retry.status.needs = Some("Send feedback".into());
+        retry.status.needs = Some("Send to builder".into());
         assert_eq!(
             queue(&v.sessions, &v.missions, &saved, now)[0].since,
             v.inbox[0].since
@@ -198,7 +244,7 @@ mod tests {
             .find(|m| m.m.id == "retry-webhooks")
             .unwrap();
         retry.status.stage = Stage::Ready;
-        retry.status.needs = Some("Ready to merge".into());
+        retry.status.needs = Some("Merge on GitHub".into());
         let changed = queue(&v.sessions, &v.missions, &saved, now);
         assert_eq!(changed.last().unwrap().since, now);
     }

@@ -33,7 +33,7 @@ All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
 - `board.json`: PRs each session's terminals produced (`found`, with who named it when and who ran
   `gh pr create`), merged and closed PRs (final), rejected references (a week), each folder's
   `origin`, ended agents' names, the signature each terminal was last read at and the first
-  time Weft saw each outstanding Inbox request (`first_seen`, epoch milliseconds).
+  time Weft saw each outstanding request (`first_seen`, epoch milliseconds).
 - `briefs/<change>.md`, `briefs/<change>-review.md`, `briefs/_rules.md`.
 
 ## Views
@@ -41,40 +41,51 @@ All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
 - **Changes** groups tracks under Needs you, In progress, Drafts and Finished. The horizontal
   axis shows stages, not time. Each track splits at Build. The upper strand loops for each
   review pass, up to five loops with the pass number alongside. Dots sample up to eight open
-  findings, grouped by fix, drop and pending. The lower strand follows CI independently.
+  findings, grouped by fix, drop and pending. Unicode shows each group present as `✓`, `×`
+  or `?` on the review strand. The lower strand follows CI independently. A one-line key
+  below the axis explains the paths, loops and beads when it fits. If the track has fewer
+  than 34 columns, the title and action use its space instead.
   The text shows the repo, PR, CI, stage and next action or working agent. Detail shows the
-  branch, agents and messages, worktree, brief, exact finding counts, decisions and log.
-  The activity timeline places log entries by timestamp between the first and last event.
+  branch, agents and messages, worktree, brief filename, exact finding counts and decisions.
+  Timeline places events by timestamp. Activity lists the log entries.
 - **Agents** balances each session's tiles across full rows, this session first. The heading
   includes the count of older merged or closed PRs. Agents that ask come first, longest wait
   first. Each tile shows elapsed time beside the status, the latest message or branch and
-  selectable PRs. Navigation visits an agent then its PRs before the next tile.
+  selectable PRs. Navigation visits an agent then its PRs before the next tile. When the
+  list scrolls, the title shows the selected PR's position, such as `PR 4 of 9`.
 - **Issues**: issues from settings' `triage` searches, loaded when the view first opens and with `R`
-  (refresh).
+  (refresh). With no issues, `n` still starts a new change.
 
 At 100 columns the map and tiles have a detail area below them. Issues shows the description
 beside the list. Below 100 columns, Space opens detail and Esc returns. Space also expands
 detail on wide screens. Enter on a change opens detail on narrow screens or decisions on wide
 ones. Below 72 columns or 18 rows, compact lists replace the map and tiles. The footer follows
-the selection and keeps `? help` pinned right.
+the selection and keeps `? help` pinned right. Notices get their own line above it. Help
+scrolls with arrows, `j`/`k`, Page Up/Down, Space and Home/End. Only Esc or `?` closes Help.
 
 On refresh, each tab keeps its selection by change ID, session and agent ID, session and PR
-URL, or issue URL. Decisions follow the open thread ID within the selected change, including
-in Inbox. If the change, thread or Inbox request disappears, Weft leaves decision mode,
+URL, or issue URL. Needs you first looks for the same request key, even if a change now
+owns a standalone PR. Decisions follow the open thread ID within the selected change.
+If the change or thread disappears, Weft leaves decision mode,
 closes any drop dialog without saving and explains why in a toast.
 
-**Inbox** is a mode over the three views. Press `i` or click the header badge. Esc or `i`
-returns to the previous view, selection and detail level. The queue shows the oldest request
-first, its session and wait, the change or agent, and the change's strands when space permits.
-It includes the current action for each change under Needs you, plus blocked agents and failed
-CI on PRs in the Needs you column. A question counts once per block and CI once per PR across
-sessions. An open change takes precedence over a separate card for its PR. Drafts don't count.
+**Needs you** comes first in Changes. From any main view, `i` or a click on the header badge
+jumps to the oldest request. If there are none, Weft says so. The queue spans all sessions
+and shows each wait. A question counts once per block and failed CI once per PR. A change
+takes precedence over a separate card for its PR until cleanup. Standalone questions and
+failed PRs are plain rows with the same detail and keys as in Agents. Their badges and waits
+line up with those on change rows. Draft changes don't count.
+An open draft PR can still have an agent question. Closed and merged PRs await cleanup even
+if they were drafts.
 
-`a` answers, `g` goes to the asking agent, `f` opens decisions, `c` previews a CI message and
-`o` opens the PR. The usual confirmation and send steps still apply. Opening a PR doesn't merge
-it or clear the request. A refresh keeps the selection by request, advancing to the next when
-it clears, then back to the oldest. With none waiting, Inbox shows active changes, working
-agents and pending CI. For a new question Weft uses Rex's state time when available. Other waits
+Request badges say **Answer**, **Fix CI**, **Decide**, **Merge** or **Clean up**. Other
+changes show **Draft**, **Building**, **Review**, **CI**, **Merged** or **Closed**. PRs in
+Agents use the same badge as their active change. `a` answers, `g` goes to the asking agent
+or the builder, `G` to the reviewer. In Agents and question dialogs `m` writes a message.
+`c` previews failed checks. `o` opens the selected PR, source, issue or finding's thread.
+Opening a PR doesn't merge it or clear the request.
+
+For a new question Weft uses Rex's state time when available. Other waits
 start on first sight. A restart keeps those times while GitHub data loads. Deciding findings
 and sending that feedback share one wait. A new action on the same PR starts a new wait.
 
@@ -93,24 +104,23 @@ block), PR, pass, the head last reviewed, decisions by thread id, who it's waiti
 
 **Stage**, from `mission::status`, first match wins:
 
-1. Finished: **Closed** (shown in the UI as **Merged** when the PR merged, else **Finished**).
+1. Cleaned up: **Closed**, shown as **Merged** when the PR merged.
 2. Not started: **Draft**, needs "Start the build".
-3. No PR: **Building**. It needs you when the builder asks, or when its pane is gone.
-4. PR merged: **Merged**. PR closed: **Closed**. Both show "Finish the change".
-5. The builder asks: **Fixing**. The reviewer asks: **Review**.
+3. No PR: **Building**. A question needs **Answer**, a missing builder needs **Clean up**.
+4. PR merged: **Merged**. PR closed: **Closed**. Both need **Clean up**.
+5. The builder or reviewer asks: **Answer**.
 6. The reviewer works, or Weft prompted it and it hasn't worked and stopped since:
    **Review**.
-7. The builder works, or was prompted and hasn't finished: **Building** before the first
-   review, **Fixing** after.
+7. The builder works, or was prompted and hasn't finished: **Building**, including fixes.
 8. Open threads without a decision: **Decide** ("N findings need a decision").
-9. Decisions not sent: **Decide** ("Send feedback").
-10. Threads still open after their pass: **Fixing**.
-11. CI failed: **Fixing** ("CI failed").
+9. Decisions not sent: **Decide** ("Send to builder").
+10. Threads still open after their pass: **Decide**.
+11. CI failed: **Fix CI**, with the failure and session below the badge.
 12. The PR head isn't the one last reviewed. Past `maxRounds`, it needs you ("N passes done:
     review again?"). With `autoReview` on, Weft starts the next pass itself. Otherwise
-    it needs you ("Start the review").
-13. CI still running: **Review**.
-14. Otherwise **Ready** ("Ready to merge").
+    it needs you ("Start review pass"). Both manual choices show **Decide**.
+13. CI still running: **CI**.
+14. Otherwise **Ready**. The badge says **Merge** and the person merges on GitHub.
 
 "Prompted and hasn't finished" (`waiting_on`): set when a prompt goes out, cleared once that agent
 has been seen `working` and then `idle`, `done` or `error`. Then its PR threads are read again
@@ -119,7 +129,9 @@ nothing.
 
 **New change**: `n` starts with the last repo. Enter in Issues copies the title, repo, source
 and issue body, then focuses the builder. The full-screen draft requires title and repo
-(`owner/name`). Tab moves through fields, Ctrl+U clears a text field and ←/→ cycles agents.
+(`owner/name` or a GitHub repo URL). Tab visits Title, Repo, Branch, Source, Builder and
+Reviewer in order. Ctrl+U clears a text field and ←/→ cycles agents. A bad name or missing
+clone keeps the form, including the issue body and agent choices, and puts the error on Repo.
 The reviewer follows the builder until manually changed. Weft prefers another model family
 and flags matching or unknown families. An empty branch previews `mission::branch_for` as the
 title or source changes: `<issue number>-<slug>`, `<ticket key>-<slug>`, or `<slug>`. The
@@ -129,8 +141,9 @@ show the automatic pass limit, capped at five, or one example pass for manual re
 worktree is `<worktrees>/<repo name>/<branch>`. The clone is from `repos`, else `<code dir>/<name>`
 whose `origin` is the repo. The base is `origin/HEAD`, else `main`. The brief has Why (the issue
 body), Work, Done when and the rules (`briefs/_rules.md`, written with defaults the first time).
-Ctrl+S or Enter on Source writes the draft and opens the editor. Confirm to start or cancel to
-keep the draft. The confirmation reflects `autoReview` and `maxRounds`.
+Ctrl+S or Enter on Reviewer writes the draft and opens the editor. Confirm to start or cancel
+to keep the draft selected in Changes. `d` starts it later. The confirmation reflects
+`autoReview` and `maxRounds`.
 
 **Start**: refuses an existing worktree path; `git fetch origin <base>`, `git worktree add -b
 <branch> <path> origin/<base>`, then `rex run` in a new window of the session, labelled with the
@@ -148,7 +161,9 @@ commit. Each pass records the head it reviews. If starting fails, the pass is un
 
 **Decide** (`f` decide findings): findings are the PR's unresolved review threads, whoever
 wrote them. Each gets **fix** (`y`, optional note; serialized as `keep` in `missions.json`)
-or **drop** (`n`, with a reason).
+or **drop** (`n`, with a reason). The footer names Findings mode. It starts on the first
+undecided finding. Fixing or saving a drop advances to the next undecided finding, wrapping
+to the start if needed. With none left, the selection stays put.
 The dialog explains that the builder will reply with the reason and resolve the thread. It
 stays open for blank or whitespace-only input. Weft also refuses to send a saved drop without
 a reason. `s` (send to builder) needs a decision on every open finding. It sends the ones not
@@ -157,7 +172,8 @@ resolve. Then rerun checks, push, reply on fixed threads with the commit, resolv
 READY. It refuses while the builder asks something. Feedback sent before Weft starts a
 review counts as pass 1.
 
-**Finish** (confirmed): closes both panes, then `git worktree remove` (never forced, so a dirty
+**Clean up** (`x`, confirmed): an open PR stays open and the confirmation says so.
+Weft closes both panes, then runs `git worktree remove` (never forced, so a dirty
 worktree stays and says so). Then `git branch -D` when the PR merged, else `-d`, which keeps
 unmerged work.
 
@@ -171,9 +187,10 @@ Kept from the Herdr board:
 - A PR goes under the agent that created it: the terminal where `gh pr create` printed it, else
   the one agent alone in its worktree on the PR's branch, else the first terminal to name it. Else
   it goes under "Other PRs". An ended agent keeps its PRs under its last name.
-- Columns: **Needs you** (CI failed, not a draft, nobody working on its branch), **In review**
-  (draft, CI running, open threads, changes requested or approval required, or an agent working on
-  its branch), **Ready**, **Merged** (merged or closed; older than a day folds into a count).
+- Standalone PRs show **Fix CI** for failed checks unless the PR is a draft or someone is
+  working on its branch. **Draft**, **CI** and **Review** cover work in progress. **Merge**
+  means no checks, threads or required approvals remain outstanding. **Merged** and **Closed**
+  fold into a count after a day.
 - An agent is a block with a status record naming an app other than `rex-orchestrator`, or a
   known agent in the foreground. Records left by a program that exited don't count. The record
   that matters most is one that asks, then one that failed, then one that works.
@@ -218,7 +235,7 @@ choice isn't picked.
   `rex run` (new window) and `rex split`, with `--interactive` so agents find their login PATH.
 - Every call passes `--autostart=false`.
 - Weft reports `blocked` ("N need you") or `idle` as app `rex-orchestrator` (OSC 7501),
-  and `clear` when it quits. N and the header badge both use the length of the published Inbox.
+  and `clear` when it quits. N and the header badge both count the published Needs you queue.
 - **Drawing**: keys, resizes, changed snapshots and UI messages trigger redraws. A selection or
   status change briefly lights the selection, every 40 ms for 240 ms. Working agents use a
   120 ms spinner timer, toasts expire once and relative times update every minute.
@@ -256,7 +273,7 @@ GitHub):
 - Send CI failure with a real job log.
 - New change, the brief, start (worktree and window), the PR found from READY, findings from
   real review threads, a decision and the pass sent, a review started by hand and by auto-review,
-  Ready, and finish (panes, worktree, branch).
+  Ready, and cleanup (panes, worktree, branch).
 
 ## Not yet tried live
 

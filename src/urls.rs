@@ -128,6 +128,12 @@ pub fn parse_pr(url: &str) -> Option<(String, String, u64)> {
     Some((m[1].to_string(), m[2].to_string(), m[3].parse().ok()?))
 }
 
+pub fn repo_name(input: &str) -> Option<&str> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$").unwrap());
+    let repo = input.trim().trim_start_matches("https://github.com/").trim_end_matches('/');
+    (RE.is_match(repo) && !repo.ends_with("/.") && !repo.ends_with("/..")).then_some(repo)
+}
+
 /// A git remote url -> "owner/name" when it is on github.com.
 pub fn parse_remote(remote: &str) -> Option<String> {
     static RE: LazyLock<Regex> =
@@ -148,6 +154,15 @@ pub fn ready_link(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_repo_names_and_github_links_but_not_partial_paths() {
+        assert_eq!(repo_name(" https://github.com/acme/billing-api/ "), Some("acme/billing-api"));
+        assert_eq!(repo_name("octo/billing-api"), Some("octo/billing-api"));
+        for invalid in ["acme/", "/billing-api", "acme/..", "acme/two words", "acme/billing-api/issues"] {
+            assert!(repo_name(invalid).is_none());
+        }
+    }
 
     #[test]
     fn finds_full_links_once() {

@@ -87,24 +87,10 @@ pub enum Stage {
     Review,
     Verdicts,
     Fixing,
+    Ci,
     Ready,
     Merged,
     Closed,
-}
-
-impl Stage {
-    pub fn label(self) -> &'static str {
-        match self {
-            Stage::Draft => "Draft",
-            Stage::Building => "Building",
-            Stage::Review => "Review",
-            Stage::Verdicts => "Decide",
-            Stage::Fixing => "Fixing",
-            Stage::Ready => "Ready",
-            Stage::Merged => "Merged",
-            Stage::Closed => "Closed",
-        }
-    }
 }
 
 /// Where a mission stands, what it waits for, and what Weft may do next by itself.
@@ -147,7 +133,7 @@ pub fn status(m: &Mission, f: &Facts) -> Status {
     let busy = |who: Option<&str>| matches!(who, Some("working" | "blocked"));
     let Some(pr) = f.pr else {
         if asks(f.implementer) {
-            return st(Stage::Building, Some("Builder has a question"));
+            return st(Stage::Building, Some("Answer builder"));
         }
         if f.implementer.is_none() {
             return st(Stage::Building, Some("Builder gone, no PR"));
@@ -155,15 +141,15 @@ pub fn status(m: &Mission, f: &Facts) -> Status {
         return st(Stage::Building, None);
     };
     match pr.state.as_str() {
-        "MERGED" => return st(Stage::Merged, Some("Finish the change")),
-        "CLOSED" => return st(Stage::Closed, Some("Finish the change")),
+        "MERGED" => return st(Stage::Merged, Some("Merged")),
+        "CLOSED" => return st(Stage::Closed, Some("Closed")),
         _ => {}
     }
     if asks(f.implementer) {
-        return st(Stage::Fixing, Some("Builder has a question"));
+        return st(Stage::Fixing, Some("Answer builder"));
     }
     if asks(f.reviewer) {
-        return st(Stage::Review, Some("Reviewer has a question"));
+        return st(Stage::Review, Some("Answer reviewer"));
     }
     if busy(f.reviewer) || (m.waiting_on == Some(Waiting::Reviewer) && f.reviewer.is_some()) {
         return st(Stage::Review, None);
@@ -178,7 +164,7 @@ pub fn status(m: &Mission, f: &Facts) -> Status {
         return st(Stage::Verdicts, Some(&format!("{} need{} a decision", plural(unjudged, "finding"), if unjudged == 1 { "s" } else { "" })));
     }
     if unsent > 0 {
-        return st(Stage::Verdicts, Some("Send feedback"));
+        return st(Stage::Verdicts, Some("Send to builder"));
     }
     if !open.is_empty() {
         // Verdicts sent, threads still open: the implementer has more to do, or forgot to resolve.
@@ -195,12 +181,12 @@ pub fn status(m: &Mission, f: &Facts) -> Status {
         if f.auto_review {
             return Status { stage: Stage::Review, needs: None, next: Next::Review };
         }
-        return st(Stage::Review, Some("Start the review"));
+        return st(Stage::Review, Some("Start review pass"));
     }
     if pr.pending() {
-        return st(Stage::Review, None);
+        return st(Stage::Ci, None);
     }
-    st(Stage::Ready, Some("Ready to merge"))
+    st(Stage::Ready, Some("Merge on GitHub"))
 }
 
 fn plural(n: usize, w: &str) -> String {
@@ -336,7 +322,7 @@ mod tests {
         assert_eq!(status(&mission, &facts(None, &[], None, None)).stage, Stage::Draft);
         let mut mission = m();
         assert_eq!(status(&mission, &facts(None, &[], Some("working"), None)).stage, Stage::Building);
-        assert_eq!(status(&mission, &facts(None, &[], Some("blocked"), None)).needs.as_deref(), Some("Builder has a question"));
+        assert_eq!(status(&mission, &facts(None, &[], Some("blocked"), None)).needs.as_deref(), Some("Answer builder"));
 
         // A PR, the implementer done, nothing reviewed: the reviewer starts.
         let p = pr("OPEN", Some("SUCCESS"), "abc");
@@ -357,7 +343,7 @@ mod tests {
         assert_eq!((s.stage, s.needs.as_deref()), (Stage::Verdicts, Some("2 findings need a decision")));
         mission.verdicts.insert("a".into(), Judged { verdict: Verdict::Keep, note: String::new(), sent: None });
         mission.verdicts.insert("b".into(), Judged { verdict: Verdict::Drop, note: "fine".into(), sent: None });
-        assert_eq!(status(&mission, &facts(Some(&p), &threads, Some("idle"), Some("idle"))).needs.as_deref(), Some("Send feedback"));
+        assert_eq!(status(&mission, &facts(Some(&p), &threads, Some("idle"), Some("idle"))).needs.as_deref(), Some("Send to builder"));
 
         // Sent: the implementer fixes, resolves, pushes a new head; the reviewer goes again.
         for j in mission.verdicts.values_mut() {
@@ -371,6 +357,8 @@ mod tests {
         // Reviewed at the new head with nothing new: ready.
         mission.round = 2;
         mission.reviewed_head = Some("def".into());
+        let pending = pr("OPEN", Some("PENDING"), "def");
+        assert_eq!(status(&mission, &facts(Some(&pending), &resolved, Some("idle"), Some("idle"))).stage, Stage::Ci);
         assert_eq!(status(&mission, &facts(Some(&p2), &resolved, Some("idle"), Some("idle"))).stage, Stage::Ready);
         let red = pr("OPEN", Some("FAILURE"), "def");
         assert_eq!(status(&mission, &facts(Some(&red), &resolved, Some("idle"), Some("idle"))).needs.as_deref(), Some("CI failed"));

@@ -80,6 +80,7 @@ pub struct Draft {
 pub enum UiMsg {
     Info(String),
     Error(String),
+    DraftError(String),
     Question { block: String, name: String, screen: String, options: Vec<Choice> },
     /// A message to send, for the person to check and address.
     Preview { title: String, text: String, url: String },
@@ -310,7 +311,11 @@ async fn git(dir: &str, args: &[&str]) -> Result<String> {
 /// The clone of `repo` ("owner/name"): settings' `repos`, else <code dir>/<name> with that origin.
 pub async fn find_clone(settings: &Settings, repo: &str) -> Result<String> {
     if let Some(p) = settings.repos.get(repo) {
-        return Ok(expand(p).to_string_lossy().into());
+        let path = expand(p);
+        if !path.join(".git").exists() {
+            bail!("No clone of {repo} at {}", path.display());
+        }
+        return Ok(path.to_string_lossy().into());
     }
     let name = repo.split('/').nth(1).ok_or_else(|| anyhow!("Name the repo as owner/name"))?;
     for d in &settings.code_dirs {
@@ -1086,7 +1091,7 @@ impl Core {
                         let _ = self.ui.send(UiMsg::Info(format!("Pass {} sent to the builder", m.round.max(1))));
                     }
                     Err(e) => {
-                        let _ = self.ui.send(UiMsg::Error(format!("Feedback wasn't sent: {e}")));
+                        let _ = self.ui.send(UiMsg::Error(format!("Couldn't send to builder: {e}")));
                     }
                 }
                 self.dirty_missions = true;
@@ -1095,8 +1100,8 @@ impl Core {
                 if let Some(m) = self.missions.iter_mut().find(|m| m.id == id) {
                     m.closed_out = true;
                     m.waiting_on = None;
-                    m.log.push(Note { at: now_ms(), text: format!("Finished. {}", notes.join(" ")) });
-                    let _ = self.ui.send(UiMsg::Info(format!("Finished {}. {}", m.title, notes.join(" "))));
+                    m.log.push(Note { at: now_ms(), text: format!("Cleaned up. {}", notes.join(" ")) });
+                    let _ = self.ui.send(UiMsg::Info(format!("Cleaned up {}. {}", m.title, notes.join(" "))));
                     self.dirty_missions = true;
                 }
             }
@@ -1308,7 +1313,7 @@ impl Core {
                     self.publish(None);
                     let _ = self.ui.send(UiMsg::Edit { id, path });
                 }
-                Err(e) => self.err(e),
+                Err(e) => { let _ = self.ui.send(UiMsg::DraftError(e.to_string())); }
             },
             Cmd::Discard { id } => {
                 if let Some(i) = self.missions.iter().position(|m| m.id == id && !m.dispatched) {
@@ -1369,10 +1374,7 @@ impl Core {
         if d.title.trim().is_empty() {
             bail!("Give the change a title");
         }
-        let repo = d.repo.trim().trim_start_matches("https://github.com/").trim_end_matches('/').to_string();
-        if repo.split('/').count() != 2 {
-            bail!("Name the repo as owner/name");
-        }
+        let repo = urls::repo_name(&d.repo).ok_or_else(|| anyhow!("Name the repo as owner/name"))?.to_string();
         let session = self.own_session().or_else(|| self.world.sessions.first().map(|s| s.id.clone())).ok_or_else(|| anyhow!("No Rex session to start agents in"))?;
         let clone = find_clone(&self.settings, &repo).await?;
         let base = git(&clone, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
@@ -1652,6 +1654,14 @@ pub fn agent_argv(settings: &Settings, agent: &str, prompt: &str) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_missing_configured_clone_is_a_draft_error() {
+        let mut settings = Settings::default();
+        settings.repos.insert("acme/billing-api".into(), "Cargo.toml/billing-api".into());
+        let error = find_clone(&settings, "acme/billing-api").await.unwrap_err();
+        assert!(error.to_string().contains("No clone of acme/billing-api"));
+    }
 
     #[test]
     fn reads_a_branch_from_a_worktree_head() {

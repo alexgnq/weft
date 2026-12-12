@@ -13,7 +13,6 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-mod inbox;
 mod map;
 mod start;
 
@@ -163,45 +162,43 @@ fn ci_label(checks: Option<&str>, bg: Color) -> Option<Span<'static>> {
     }
 }
 
-fn done_label(m: &MissionView) -> (&'static str, Color, Color) {
-    if m.pr.as_ref().is_some_and(|p| p.state == "MERGED") {
-        ("Merged", GREEN, GREEN_BG)
-    } else {
-        ("Finished", DIM, NEUTRAL_BG)
-    }
-}
-
-fn stage_colors(s: Stage) -> (Color, Color) {
-    match s {
-        Stage::Draft | Stage::Closed => (DIM, NEUTRAL_BG),
-        Stage::Building | Stage::Fixing => (CYAN, CYAN_BG),
-        Stage::Review => (PURPLE, PURPLE_BG),
-        Stage::Verdicts => (AMBER, AMBER_BG),
-        Stage::Ready | Stage::Merged => (GREEN, GREEN_BG),
-    }
-}
-
 fn pill(label: &str, fg: Color, bg: Color) -> Span<'static> {
     Span::styled(format!(" {label} "), Style::new().fg(fg).bg(bg).bold())
 }
 
-fn mission_stage_pill(m: &MissionView) -> Span<'static> {
-    if m.m.closed_out {
-        let (label, fg, bg) = done_label(m);
-        return pill(label, fg, bg);
+fn status_pill(label: &str) -> Span<'static> {
+    match label {
+        "Answer" | "Decide" | "Clean up" => pill(label, AMBER, AMBER_BG),
+        "Fix CI" => pill(label, RED, RED_BG),
+        "Building" | "CI" => pill(label, CYAN, CYAN_BG),
+        "Review" => pill(label, PURPLE, PURPLE_BG),
+        "Merge" | "Merged" => pill(label, GREEN, GREEN_BG),
+        _ => pill(label, DIM, NEUTRAL_BG),
     }
-    let (fg, bg) = stage_colors(m.status.stage);
-    let label = if m.status.stage == Stage::Closed { "PR closed" } else { m.status.stage.label() };
-    pill(label, fg, bg)
 }
 
-fn column_pill(c: Column, reason: Option<&str>) -> Span<'static> {
-    match c {
-        Column::Needs => pill(reason.unwrap_or("Needs you"), AMBER, AMBER_BG),
-        Column::Review => pill("In review", PURPLE, PURPLE_BG),
-        Column::Ready => pill("Ready", GREEN, GREEN_BG),
-        Column::Done => pill("Merged", DIM, NEUTRAL_BG),
+fn agent_label<'a>(app: &App, block: &str, state: &'a str) -> &'a str {
+    match state {
+        "blocked" => "Answer",
+        "working" if app.view.missions.iter().any(|m| m.m.reviewer.block.as_deref() == Some(block)) => "Review",
+        "working" => "Building",
+        _ => state,
     }
+}
+
+fn card_pill(app: &App, card: &Card) -> Span<'static> {
+    if let Some(m) = app.view.missions.iter().find(|m| !m.m.closed_out && m.m.pr.as_ref() == Some(&card.pr.url)) {
+        return status_pill(m.label());
+    }
+    status_pill(match card.column {
+        Column::Needs => "Fix CI",
+        Column::Review if card.pr.draft => "Draft",
+        Column::Review if card.pr.pending() => "CI",
+        Column::Review => "Review",
+        Column::Ready => "Merge",
+        Column::Done if card.pr.state == "MERGED" => "Merged",
+        Column::Done => "Closed",
+    })
 }
 
 fn keycap(k: &str) -> Span<'static> {
@@ -237,17 +234,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.wide = area.width >= 100;
     app.badge = None;
     if let Some(Modal::Form(form)) = &app.modal {
-        let error = app.toast.as_ref().filter(|(_, err, at)| *err && at.elapsed().as_secs() < 5);
-        start::draw(f, form, &app.view.settings, &mut app.graphics, error.map(|(s, _, _)| s.as_str()), area);
+        start::draw(f, form, &app.view.settings, &mut app.graphics, area);
         return;
     }
-    let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(3), Constraint::Length(1)]).areas(area);
+    let notice = app.toast.as_ref().filter(|(_, _, at)| at.elapsed().as_secs() < 5)
+        .map(|(s, err, _)| (s.clone(), *err)).or_else(|| app.view.error.clone().map(|e| (e, true)));
+    let [head, body, message, foot] = Layout::vertical([
+        Constraint::Length(2), Constraint::Min(3), Constraint::Length(u16::from(notice.is_some())), Constraint::Length(1),
+    ]).areas(area);
     header(f, app, head);
-    if let Some(index) = app.inbox && app.verdicts.is_none() {
-        inbox::draw(f, app, body, index);
-    } else if app.detail || app.verdicts.is_some() {
+    if app.detail || app.verdicts.is_some() {
         detail(f, app, body);
-    } else if app.tab == Tab::Missions && area.width >= 72 && body.height >= 15 && !app.view.missions.is_empty() {
+    } else if app.tab == Tab::Missions && area.width >= 72 && body.height >= 15 && app.selected().is_some() {
         map::changes(f, app, body);
     } else if app.tab == Tab::Agents && area.width >= 72 && body.height >= 15 && app.group().is_some() {
         map::agents(f, app, body);
@@ -258,8 +256,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         list(f, app, body);
     }
+    if let Some((text, error)) = notice {
+        let (mark, fg, bg) = if error { (" ✗ ", RED, RED_BG) } else { (" › ", ACCENT, ACCENT_BG) };
+        let text = format!("{mark}{}", trunc(&text, area.width.saturating_sub(4) as usize));
+        f.render_widget(Paragraph::new(text).style(Style::new().fg(fg).bg(bg)), message);
+    }
     footer(f, app, foot);
-    if let Some(m) = &app.modal {
+    if let Some(m) = &mut app.modal {
         modal(f, m, area);
     } else if let Some(t) = app.motion.filter(|t| t.elapsed().as_millis() < 240) {
         // A short shuttle of light across the selected band. Never re-upload the image.
@@ -297,7 +300,7 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         spans.push(Span::styled("≋ ", Style::new().fg(ACCENT).bg(BG_ELEVATED).bold()));
     }
-    if w >= 64 {
+    if w >= 78 {
         spans.push(Span::styled(" Weft    ", Style::new().fg(ACCENT).bg(BG_ELEVATED).bold()));
     }
 
@@ -308,7 +311,7 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
             Tab::Agents => "Agents",
             Tab::Triage => "Issues",
         };
-        let on = app.inbox.is_none() && *t == app.tab;
+        let on = *t == app.tab;
         let n = counts[i];
         let start = spans.iter().map(|s| s.width()).sum::<usize>();
         if on {
@@ -336,13 +339,7 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
     // Right status cluster: attention pill + Rex connection dot (always fits, even on narrow screens)
     let mut right: Vec<Span<'static>> = Vec::new();
     let n = v.needs_count();
-    let label = if compact {
-        format!("i ◆ {n}")
-    } else if n == 0 {
-        "i  Inbox empty".into()
-    } else {
-        format!("i  ◆ {n} need{} you", if n == 1 { "s" } else { "" })
-    };
+    let label = format!("i  ◆ {n} need{} you", if n == 1 { "s" } else { "" });
     right.push(if n > 0 { pill(&label, AMBER, AMBER_BG) } else { pill(&label, ACCENT, ACCENT_BG) });
     right.push(Span::styled(" ", Style::new().bg(BG_ELEVATED)));
     let dot_c = if v.connected { GREEN } else { RED };
@@ -358,9 +355,6 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
     if left_w + right_w <= w {
         let start = area.right() - right_w as u16;
         app.badge = Some(start..start + right[0].width() as u16);
-        if app.inbox.is_some() {
-            active_span = Some((w - right_w, w - right_w + right[0].width()));
-        }
         spans.push(Span::styled(" ".repeat(w - left_w - right_w), Style::new().bg(BG_ELEVATED)));
         spans.extend(right);
     } else if left_w < w {
@@ -397,7 +391,7 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                     keys.push(("u", "undo"));
                 }
                 if t.link().is_some() {
-                    keys.push(("o", "thread"));
+                    keys.push(("o", "open thread"));
                 }
             }
             let impl_alive = m.m.implementer.block.as_deref().is_some_and(|b| app.view.pane(b).is_some());
@@ -408,28 +402,25 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                 && impl_alive
                 && m.implementer.as_deref() != Some("blocked");
             if can_send {
-                keys.push(("s", "send to builder"));
+                keys.insert(0, ("s", "send to builder"));
             }
         }
-        keys.push(("esc", "back"));
+        keys.insert(if keys[0].0 == "s" { 3 } else { 2 }, ("esc", "back"));
         return keys;
     }
 
-    if app.inbox.is_some() && app.selected().is_none() {
-        return vec![("esc", "back"), ("R", "refresh")];
-    }
     let mut list = match app.context() {
         Tab::Missions => match app.mission() {
             None => vec![("n", "new change"), ("3", "issues"), ("R", "refresh")],
             Some(m) if m.status.stage == Stage::Draft => {
-                vec![("d", "start"), ("e", "edit brief"), ("X", "discard"), ("n", "new")]
+                vec![("d", "start build"), ("e", "edit brief"), ("X", "discard"), ("n", "new change")]
             }
             Some(m) if m.m.closed_out => {
                 let mut k = Vec::new();
                 if m.m.pr.is_some() || m.m.source.as_deref().is_some_and(|s| s.starts_with("https://")) {
-                    k.push(("o", if m.m.pr.is_some() { "PR" } else { "source" }));
+                    k.push(("o", if m.m.pr.is_some() { "open PR" } else { "open source" }));
                 }
-                k.push(("n", "new"));
+                k.push(("n", "new change"));
                 k.push(("R", "refresh"));
                 k
             }
@@ -437,7 +428,7 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                 let open: Vec<_> = m.threads.iter().filter(|t| !t.resolved).collect();
                 let impl_alive = m.m.implementer.block.as_deref().is_some_and(|b| app.view.pane(b).is_some());
                 let rev_alive = m.m.reviewer.block.as_deref().is_some_and(|b| app.view.pane(b).is_some());
-                let asking = m.implementer.as_deref() == Some("blocked") || m.reviewer.as_deref() == Some("blocked");
+                let asking = m.asking().is_some();
                 let can_send = m.m.pr.is_some()
                     && !open.is_empty()
                     && open.iter().all(|t| m.m.verdicts.contains_key(&t.id))
@@ -462,105 +453,78 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                     k.push(("s", "send to builder"));
                 }
                 if can_ci {
-                    k.push(("c", "CI"));
+                    k.push(("c", "preview CI"));
                 }
                 if can_review {
                     k.push(("r", "start review pass"));
                 }
-                if impl_alive || (app.inbox.is_some() && asking) {
-                    k.push(("g", "go"));
+                let reviewer_asks = asking && m.asking() == m.m.reviewer.block.as_deref();
+                if impl_alive || asking {
+                    k.push(("g", if reviewer_asks { "go to reviewer" } else { "go to builder" }));
                 }
-                if rev_alive && !(app.inbox.is_some() && m.reviewer.as_deref() == Some("blocked")) {
-                    k.push(("G", "reviewer"));
+                if rev_alive && !reviewer_asks {
+                    k.push(("G", "go to reviewer"));
                 }
                 if can_open {
-                    k.push(("o", if m.m.pr.is_some() { "PR" } else { "source" }));
+                    k.push(("o", if m.m.pr.is_some() { "open PR" } else { "open source" }));
                 }
                 if m.m.dispatched && !m.m.closed_out {
-                    k.push(("x", "finish"));
+                    k.push(("x", "clean up"));
                 }
+                let primary = match m.label() {
+                    "Answer" => "a",
+                    "Fix CI" => "c",
+                    "Clean up" => "x",
+                    "Merge" => "o",
+                    "Decide" if m.status.stage == Stage::Review => "r",
+                    "Decide" if can_send => "s",
+                    _ => "f",
+                };
+                k.sort_by_key(|(key, _)| *key != primary);
                 k
             }
         },
         Tab::Agents => match app.selected() {
-            Some(Row::Agent(s, g)) => {
+            Some(Row::Agent(s, g) | Row::Card(s, g, _)) => {
                 let grp = &app.view.sessions[s].groups[g];
                 let alive = grp.agent.is_some() && !grp.ended;
                 let asking = grp.agent.as_ref().and_then(|a| a.status.as_deref()) == Some("blocked");
-                let has_pr = !grp.cards.is_empty();
-                let has_ci = grp.cards.iter().any(|c| c.pr.failing());
-                let has_threads = grp.cards.iter().any(|c| c.pr.open_threads > 0);
+                let cards = match app.selected() {
+                    Some(Row::Card(_, _, i)) => &grp.cards[i..=i],
+                    _ => grp.cards.as_slice(),
+                };
                 let mut k = Vec::new();
-                if alive {
-                    k.push(("↵", "go to"));
-                }
                 if asking {
                     k.push(("a", "answer"));
                 }
+                if cards.iter().any(|c| c.pr.failing()) {
+                    k.push(("c", "preview CI"));
+                }
                 if alive {
-                    k.push(("s", "say"));
+                    k.push(("g", "go to agent"));
+                    k.push(("m", "message agent"));
                 }
-                if has_ci {
-                    k.push(("c", "CI"));
+                if !cards.is_empty() {
+                    k.push(("o", "open PR"));
                 }
-                if has_threads {
-                    k.push(("t", "threads"));
-                }
-                if has_pr {
-                    k.push(("o", "PR"));
+                if cards.iter().any(|c| c.pr.open_threads > 0) {
+                    k.push(("t", "preview threads"));
                 }
                 if k.is_empty() {
                     k.push(("R", "refresh"));
                 }
                 k
             }
-            Some(Row::Card(s, g, c)) => {
-                let grp = &app.view.sessions[s].groups[g];
-                let pr = &grp.cards[c].pr;
-                let alive = grp.agent.is_some() && !grp.ended;
-                let asking = grp.agent.as_ref().and_then(|a| a.status.as_deref()) == Some("blocked");
-                let mut k = Vec::new();
-                if alive {
-                    k.push(("↵", "go to"));
-                }
-                if asking {
-                    k.push(("a", "answer"));
-                }
-                if alive {
-                    k.push(("s", "say"));
-                }
-                if pr.failing() {
-                    k.push(("c", "CI"));
-                }
-                if pr.open_threads > 0 {
-                    k.push(("t", "threads"));
-                }
-                k.push(("o", "PR"));
-                k
-            }
             _ => vec![("R", "refresh")],
         },
         Tab::Triage => match app.selected() {
-            Some(Row::Issue(_)) => vec![("↵", "new change"), ("o", "open"), ("R", "refresh")],
+            Some(Row::Issue(_)) => vec![("↵", "draft from issue"), ("o", "open issue"), ("R", "refresh")],
             _ => vec![("n", "new change"), ("R", "refresh")],
         },
     };
-    if app.inbox.is_some() {
-        list.retain(|(k, _)| !matches!(*k, "↵" | "x" | "r"));
-        if let Some(m) = app.mission() {
-            match m.status.stage {
-                Stage::Review if m.asking().is_none() => list.insert(0, ("r", "start review pass")),
-                Stage::Merged | Stage::Building if m.asking().is_none() => list.insert(0, ("x", "finish")),
-                Stage::Ready => list.sort_by_key(|(k, _)| *k != "o"),
-                _ => {}
-            }
-        } else if app.group().is_some_and(|g| g.agent.is_some()) {
-            list.push(("g", "go"));
-        }
-        list.push(("esc", "back"));
-    } else if app.selected().is_some() {
+    if app.selected().is_some() {
         if app.detail {
-            list.insert(0, ("esc", "back"));
+            list.insert(1.min(list.len()), ("esc", "back"));
         } else {
             list.insert(1.min(list.len()), ("space", "detail"));
         }
@@ -573,21 +537,6 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
 
 fn footer(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width as usize;
-    if let Some((t, err, at)) = &app.toast {
-        if at.elapsed().as_secs() < 5 {
-            let (g, fg, bg) = if *err { (" ✗ ", RED, RED_BG) } else { (" › ", ACCENT, ACCENT_BG) };
-            let msg = trunc(t, w.saturating_sub(4));
-            let line = pad_line(vec![Span::styled(g, Style::new().fg(fg).bg(bg).bold()), Span::styled(msg, Style::new().fg(fg).bg(bg))], w, bg);
-            f.render_widget(Paragraph::new(line), area);
-            return;
-        }
-    }
-    if let Some(e) = &app.view.error {
-        let msg = trunc(e, w.saturating_sub(4));
-        let line = pad_line(vec![Span::styled(" ! ", Style::new().fg(RED).bg(RED_BG).bold()), Span::styled(msg, Style::new().fg(RED).bg(RED_BG))], w, RED_BG);
-        f.render_widget(Paragraph::new(line), area);
-        return;
-    }
 
     let mut keys = footer_keys(app);
 
@@ -595,15 +544,16 @@ fn footer(f: &mut Frame, app: &App, area: Rect) {
     let help_spans = vec![keycap("?"), Span::styled(" help ", Style::new().fg(DIM).bg(BG_ELEVATED))];
     let help_w: usize = help_spans.iter().map(|s| s.width()).sum();
 
-    let mut left: Vec<Span<'static>> = vec![Span::styled(" ", Style::new().bg(BG_ELEVATED))];
-    let mut used = 1usize;
+    let mode = if app.verdicts.is_some() { " Findings " } else { " " };
+    let mut left = vec![Span::styled(mode, Style::new().fg(AMBER).bg(BG_ELEVATED))];
+    let mut used = mode.width();
     let budget = w.saturating_sub(help_w + 1);
     for (k, what) in keys.drain(..) {
         let item_w = k.width() + 2 + 1 + what.width() + 2;
         if used + item_w > budget {
             break;
         }
-        left.push(if used == 1 { pill(k, BG_BASE, ACCENT) } else { keycap(k) });
+        left.push(if used == mode.width() { pill(k, BG_BASE, ACCENT) } else { keycap(k) });
         left.push(soft(format!(" {what}  ")));
         used += item_w;
     }
@@ -643,7 +593,12 @@ fn list(f: &mut Frame, app: &App, area: Rect) {
         let is_first = i == 0;
         let prev_is_heading = i > 0 && matches!(rows[i - 1], Row::Heading(_));
         let is_last_card = matches!(r, Row::Card(s, g, c) if *c + 1 == app.view.sessions[*s].groups[*g].cards.len());
-        items.push(ListItem::new(row_text(app, r, w, on, list_focused, bg, is_first, prev_is_heading, is_last_card)));
+        let text = if app.tab == Tab::Missions && r.selectable() {
+            map::plain(app, r, k - 1, w, on, bg)
+        } else {
+            row_text(app, r, w, on, list_focused, bg, is_first, prev_is_heading, is_last_card)
+        };
+        items.push(ListItem::new(text));
     }
 
     let (title, meta) = match app.tab {
@@ -692,102 +647,14 @@ fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is
             }
             Text::from(lines)
         }
-        Row::Mission(i) => {
-            let m = &v.missions[*i];
-            let st = m.status.stage;
-            let badge = mission_stage_pill(m);
-            let bw = badge.width();
-            let title = trunc(&m.m.title, w.saturating_sub(bw + 3));
-            let gap = w.saturating_sub(2 + title.width() + bw);
-            let line1 = pad_line(
-                vec![
-                    bar.clone(),
-                    Span::styled(title, Style::new().fg(if on { TEXT } else { TEXT_SOFT }).bg(bg).bold()),
-                    Span::styled(" ".repeat(gap), Style::new().bg(bg)),
-                    badge,
-                ],
-                w,
-                bg,
-            );
-
-            let mut l2 = vec![
-                if on { Span::styled("▎ ", Style::new().fg(if focused { ACCENT } else { BORDER_FOCUS }).bg(bg)) } else { Span::styled("  ", Style::new().bg(bg)) },
-            ];
-            let repo_short = m.m.repo.split('/').nth(1).unwrap_or(&m.m.repo).to_string();
-            let repo_disp = if w >= 56 { m.m.repo.clone() } else { repo_short };
-            l2.push(Span::styled(repo_disp, Style::new().fg(if on { TEXT_SOFT } else { DIM }).bg(bg)));
-            if let Some(p) = &m.pr {
-                l2.push(Span::styled(format!(" #{}", p.number), Style::new().fg(ACCENT).bg(bg)));
-                let skip_ci_badge = m.m.closed_out || m.status.needs.as_deref() == Some("CI failed");
-                if !skip_ci_badge {
-                    if let Some(ci) = ci_label(p.checks.as_deref(), bg) {
-                        l2.push(Span::styled(" · ", Style::new().fg(meta_c).bg(bg)));
-                        l2.push(ci);
-                    }
-                }
-            }
-            if m.m.round > 0 {
-                l2.push(Span::styled(format!(" · r{}", m.m.round), Style::new().fg(meta_c).bg(bg)));
-            }
-
-            // One clear status tail: what needs you, else which agent is actively working.
-            if let Some(n) = &m.status.needs {
-                let used: usize = l2.iter().map(|s| s.width()).sum();
-                let asking = m.implementer.as_deref() == Some("blocked") || m.reviewer.as_deref() == Some("blocked");
-                let ci_fail = n == "CI failed";
-                let prefix = if asking { "◆ " } else if ci_fail { "✗ " } else { "" };
-                let room = w.saturating_sub(used + 3 + prefix.width());
-                if room >= 6 {
-                    let fg = if st == Stage::Ready {
-                        GREEN
-                    } else if ci_fail {
-                        RED
-                    } else {
-                        AMBER
-                    };
-                    l2.push(Span::styled(" · ", Style::new().fg(meta_c).bg(bg)));
-                    if !prefix.is_empty() {
-                        l2.push(Span::styled(prefix, Style::new().fg(fg).bg(bg).bold()));
-                    }
-                    l2.push(Span::styled(trunc(n, room), Style::new().fg(fg).bg(bg)));
-                }
-            } else if !m.m.closed_out {
-                let active: Option<(&str, Color)> = if m.reviewer.as_deref() == Some("working") {
-                    Some(("reviewing", PURPLE))
-                } else if m.implementer.as_deref() == Some("working") {
-                    Some((if m.m.round == 0 { "building" } else { "fixing" }, CYAN))
-                } else if m.implementer.as_deref() == Some("error") {
-                    Some(("impl error", RED))
-                } else if m.reviewer.as_deref() == Some("error") {
-                    Some(("reviewer error", RED))
-                } else {
-                    None
-                };
-                if let Some((label, fg)) = active {
-                    let used: usize = l2.iter().map(|s| s.width()).sum();
-                    if used + 5 + label.width() <= w {
-                        l2.push(Span::styled(" · ", Style::new().fg(meta_c).bg(bg)));
-                        let g = if fg == RED { "✗ " } else { spinner(app) };
-                        l2.push(Span::styled(g, Style::new().fg(fg).bg(bg)));
-                        if fg != RED {
-                            l2.push(Span::styled(" ", Style::new().bg(bg)));
-                        }
-                        l2.push(Span::styled(label, Style::new().fg(fg).bg(bg)));
-                    }
-                }
-            }
-            let line2 = pad_line(l2, w, bg);
-            // Quiet unhighlighted breathing space between mission cards
-            let spacer = pad_line(vec![], w, BG_SURFACE);
-            Text::from(vec![line1, line2, spacer])
-        }
+        Row::Mission(_) => unreachable!("changes use map::plain"),
         Row::Agent(s, g) => {
             let g = &v.sessions[*s].groups[*g];
             let state = if g.ended { Some("ended") } else { g.agent.as_ref().and_then(|a| a.status.as_deref()) };
             let wait_pill = g.agent.as_ref().and_then(|p| {
                 let wt = waited(p.since, now_ms());
-                if p.status.as_deref() == Some("blocked") && !wt.is_empty() {
-                    Some(pill(&format!("blocked {wt}"), AMBER, AMBER_BG))
+                if p.status.as_deref() == Some("blocked") {
+                    Some(pill(&format!("Answer {wt}"), AMBER, AMBER_BG))
                 } else {
                     None
                 }
@@ -847,7 +714,7 @@ fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is
                     spans.push(Span::styled("  ", Style::new().bg(bg)));
                 }
             }
-            let badge = column_pill(card.column, card.reason);
+            let badge = card_pill(app, card);
             let threads = if p.open_threads > 0 { format!("✎{} ", p.open_threads) } else { String::new() };
             let prefix_w: usize = spans.iter().map(|s| s.width()).sum();
             let room = w.saturating_sub(prefix_w + badge.width() + threads.width() + 1);
@@ -952,14 +819,13 @@ fn pipeline_line(m: &MissionView, w: usize) -> Line<'static> {
     let cur: u8 = match stage {
         Stage::Draft => 0,
         Stage::Building => 1,
-        Stage::Review | Stage::Verdicts | Stage::Fixing => 2,
+        Stage::Review | Stage::Verdicts | Stage::Fixing | Stage::Ci => 2,
         Stage::Ready | Stage::Merged | Stage::Closed => 3,
     };
     let round_sfx = if m.m.round > 0 { format!(" pass {}", m.m.round) } else { String::new() };
     let loop_label = match stage {
-        Stage::Review => format!("Review{round_sfx} ↻"),
-        Stage::Verdicts => format!("Decide{round_sfx} ↻"),
-        Stage::Fixing => format!("Fixing{round_sfx} ↻"),
+        Stage::Review | Stage::Verdicts | Stage::Fixing => format!("{}{round_sfx} ↻", m.label()),
+        Stage::Ci => format!("CI{round_sfx}"),
         Stage::Draft | Stage::Building => "Review ↻".to_string(),
         Stage::Ready | Stage::Merged | Stage::Closed => format!("Review{round_sfx}"),
     };
@@ -969,13 +835,10 @@ fn pipeline_line(m: &MissionView, w: usize) -> Line<'static> {
         Stage::Fixing => CYAN,
         _ => PURPLE,
     };
-    let (end_label, end_color) = if m.m.closed_out {
-        let (lbl, fg, _) = done_label(m);
-        (lbl, fg)
-    } else if stage == Stage::Merged {
+    let (end_label, end_color) = if stage == Stage::Merged || m.label() == "Merged" {
         ("Merged", GREEN)
     } else if stage == Stage::Closed {
-        ("PR closed", DIM)
+        ("Closed", DIM)
     } else {
         ("Ready", GREEN)
     };
@@ -1073,32 +936,31 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
     // Prominent tinted needs-you callout banner with selection-accurate hint
     if let Some(n) = &m.status.needs {
         if !compact { lines.push(Line::raw("")); }
-        let asking = m.implementer.as_deref() == Some("blocked") || m.reviewer.as_deref() == Some("blocked");
+        let asking = m.asking().is_some();
         let (fg, bg, hint) = if asking {
             (AMBER, AMBER_BG, "a answer")
         } else {
             match st {
                 Stage::Ready => (GREEN, GREEN_BG, "o open PR"),
-                Stage::Draft => (AMBER, AMBER_BG, "d start · e brief"),
+                Stage::Draft => (AMBER, AMBER_BG, "d start build · e edit brief"),
                 Stage::Verdicts => {
                     if app.verdicts.is_some() {
                         (AMBER, AMBER_BG, "y fix · n drop")
-                    } else if n == "Send feedback" {
+                    } else if n == "Send to builder" {
                         (AMBER, AMBER_BG, "s send to builder")
                     } else {
                         (AMBER, AMBER_BG, "f decide findings")
                     }
                 }
-                Stage::Fixing if n == "CI failed" => (RED, RED_BG, "c send CI"),
+                Stage::Fixing if m.label() == "Fix CI" => (RED, RED_BG, "c preview CI"),
                 Stage::Review => (AMBER, AMBER_BG, "r start review pass"),
-                Stage::Merged | Stage::Closed => (AMBER, AMBER_BG, "x finish"),
-                Stage::Building if m.implementer.is_none() => (AMBER, AMBER_BG, "x finish"),
-                _ => (AMBER, AMBER_BG, "g go"),
+                Stage::Merged | Stage::Closed | Stage::Building => (AMBER, AMBER_BG, "x clean up"),
+                _ => (AMBER, AMBER_BG, "f decide findings"),
             }
         };
         let hint_w = hint.width() + 2;
         let room = w.saturating_sub(3 + hint_w);
-        let msg = if st == Stage::Verdicts && n.width() > room && n != "Send feedback" {
+        let msg = if st == Stage::Verdicts && n.width() > room && n != "Send to builder" {
             format!("{} pending", map::weave(m).decisions[2])
         } else {
             trunc(n, room)
@@ -1133,11 +995,11 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
             }
             if p.draft {
                 v.push(Span::raw("  "));
-                v.push(pill("draft", DIM, NEUTRAL_BG));
+                v.push(status_pill("Draft"));
             }
             if p.state != "OPEN" {
                 v.push(Span::raw("  "));
-                v.push(pill(&p.state.to_lowercase(), GREEN, GREEN_BG));
+                v.push(status_pill(if p.state == "MERGED" { "Merged" } else { "Closed" }));
             }
             lines.push(kv("PR", v));
         }
@@ -1159,7 +1021,7 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
         } else if gone {
             "pane closed".into()
         } else {
-            state.clone().unwrap_or_default()
+            agent_label(app, role.block.as_deref().unwrap_or_default(), state.as_deref().unwrap_or_default()).into()
         };
         let mut v = Vec::new();
         if has_gfx {
@@ -1187,9 +1049,10 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
     }
 
     if !compact || lines.len() + 2 <= inner.height as usize {
-        for (key, path) in [("Worktree", &m.m.worktree), ("Brief", &m.m.brief)] {
+        let brief = m.m.brief.rsplit('/').next().unwrap_or_default();
+        for (key, path) in [("Worktree", m.m.worktree.as_str()), ("Brief", brief)] {
             let room = w.saturating_sub(12);
-            let label = if path.width() <= room { path.clone() } else { format!("…{}", tail(path, room.saturating_sub(1))) };
+            let label = if path.width() <= room { path.to_string() } else { format!("…{}", tail(path, room.saturating_sub(1))) };
             lines.push(kv(key, vec![dim(label)]));
         }
     }
@@ -1203,7 +1066,7 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
                 (fraction.clamp(0., 1.) * f64::from(cols - 1)).round() as u16
             }).collect();
             lines.push(Line::raw(""));
-            lines.push(section_heading("Activity", Some(dim(format!("{} events · {} min", marks.len(), (last - first) / 60_000))), w, BG_SURFACE));
+            lines.push(section_heading("Timeline", Some(dim(format!("{} events · {} min", marks.len(), (last - first) / 60_000))), w, BG_SURFACE));
             if let Some(g) = &mut app.graphics {
                 let id = g.timeline(cols, &marks);
                 gfx_slots.push((lines.len(), 0, cols, id, BG_SURFACE));
@@ -1410,7 +1273,8 @@ fn agent_detail(f: &mut Frame, app: &App, area: Rect) {
     let status_pill = if let Some(p) = &g.agent {
         let st = p.status.as_deref().unwrap_or("shell");
         let wt = waited(p.since, now_ms());
-        let lbl = if wt.is_empty() { st.to_string() } else { format!("{st} · {wt}") };
+        let label = agent_label(app, &p.block, st);
+        let lbl = if wt.is_empty() { label.to_string() } else { format!("{label} · {wt}") };
         match st {
             "blocked" => pill(&lbl, AMBER, AMBER_BG),
             "working" => pill(&lbl, CYAN, CYAN_BG),
@@ -1437,7 +1301,7 @@ fn agent_detail(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(label.clone(), Style::new().fg(ACCENT).bold()),
             soft(trunc(&pr.title, w.saturating_sub(label.width()))),
         ]));
-        lines.push(Line::from(vec![ci_glyph(pr.checks.as_deref()), soft(format!("  {} open threads  ", pr.open_threads)), column_pill(card.column, card.reason)]));
+        lines.push(Line::from(vec![ci_glyph(pr.checks.as_deref()), soft(format!("  {} open threads  ", pr.open_threads)), card_pill(app, card)]));
     }
 
     if let Some(p) = &g.agent {
@@ -1493,7 +1357,7 @@ fn agent_detail(f: &mut Frame, app: &App, area: Rect) {
         lines.push(section_heading("PULL REQUESTS", Some(faint(format!("{}", g.cards.len()))), w, BG_SURFACE));
         for c in &g.cards {
             let p = &c.pr;
-            let badge = column_pill(c.column, c.reason);
+            let badge = card_pill(app, c);
             let mut head = vec![
                 ci_glyph(p.checks.as_deref()),
                 Span::styled(format!(" {}#{}", p.repo, p.number), Style::new().fg(ACCENT).bold()),
@@ -1541,7 +1405,7 @@ fn issue_detail(f: &mut Frame, app: &App, area: Rect) {
             lines.push(Line::from(vec![Span::styled("  • ", Style::new().fg(ACCENT)), dim(q.clone())]));
         }
         lines.push(Line::raw(""));
-        lines.push(Line::from(vec![keycap("↵"), dim(" start a change   "), keycap("R"), dim(" refresh")]));
+        lines.push(Line::from(vec![keycap("n"), dim(" new change   "), keycap("R"), dim(" refresh")]));
         return empty(f, area, "Issues", &lines);
     };
     let focused = app.detail;
@@ -1671,13 +1535,13 @@ fn modal_footer(items: &[(&str, &str)], w: usize) -> Line<'static> {
     pad_line(spans, w, BG_ELEVATED)
 }
 
-fn modal(f: &mut Frame, m: &Modal, area: Rect) {
+fn modal(f: &mut Frame, m: &mut Modal, area: Rect) {
     apply_scrim(f, area);
 
     match m {
-        Modal::Help => {
-            let two_col = area.width >= 80 && area.height >= 20;
-            let (mw, mh) = if two_col { (112, 20) } else { (74, 32) };
+        Modal::Help { scroll } => {
+            let two_col = area.width >= 116 && area.height >= 23;
+            let (mw, mh) = if two_col { (116, 21) } else { (74, 38) };
             let r = centered(area, mw, mh);
             f.render_widget(Clear, r);
             let blk = dialog("Keyboard shortcuts", ACCENT);
@@ -1689,32 +1553,34 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let left_rows: &[(&str, &str)] = &[
                 ("NAVIGATION", ""),
                 ("1 2 3 / tab", "Changes, Agents, Issues"),
-                ("i / esc", "Inbox, back"),
+                ("i", "jump to Needs you in Changes"),
                 ("j k ↑ ↓", "move selection"),
-                ("space", "toggle detail"),
+                ("space / esc", "toggle detail / back"),
                 ("n", "new change"),
                 ("R", "refresh Rex and GitHub"),
                 ("q", "quit"),
                 ("", ""),
                 ("AGENTS", ""),
-                ("↵ · a · s", "go to, answer, message"),
-                ("c · t · o", "CI, threads, open PR"),
+                ("g · a · m", "go to agent, answer, message"),
+                ("c · t · o", "preview CI or threads, open PR"),
                 ("", ""),
                 ("ISSUES", ""),
-                ("↵ · o", "new change, open issue"),
+                ("↵ · o", "draft from issue, open issue"),
             ];
             let right_rows: &[(&str, &str)] = &[
                 ("CHANGES", ""),
-                ("d · e · X", "start, edit, discard"),
+                ("d · e · X", "start build, edit brief, discard"),
                 ("f", "decide findings"),
                 ("s", "send to builder"),
                 ("r", "start review pass · posts to GitHub"),
-                ("g · G", "builder, reviewer"),
-                ("a · c · o", "answer, CI, open PR"),
-                ("x", "finish and clean up"),
+                ("g", "go to asking agent or builder"),
+                ("G", "go to reviewer"),
+                ("a · c", "answer, preview message to fix CI"),
+                ("o", "open PR or source, never merge"),
+                ("x", "clean up panes and worktree"),
                 ("", ""),
                 ("FINDINGS", ""),
-                ("y · n · u", "fix, drop, undo"),
+                ("y · n · u", "fix, drop with reason, undo"),
                 ("o", "open thread"),
                 ("s · esc", "send to builder, back"),
             ];
@@ -1740,6 +1606,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             };
 
             if two_col {
+                *scroll = 0;
                 let [c1, _g, c2] = Layout::horizontal([Constraint::Percentage(49), Constraint::Length(2), Constraint::Percentage(49)]).areas(content);
                 f.render_widget(Paragraph::new(build_rows(left_rows, c1.width as usize)), c1);
                 f.render_widget(Paragraph::new(build_rows(right_rows, c2.width as usize)), c2);
@@ -1747,13 +1614,14 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
                 let mut all = left_rows.to_vec();
                 all.push(("", ""));
                 all.extend_from_slice(right_rows);
-                f.render_widget(Paragraph::new(build_rows(&all, content.width as usize)), content);
+                *scroll = (*scroll).min((all.len() as u16).saturating_sub(content.height));
+                f.render_widget(Paragraph::new(build_rows(&all, content.width as usize)).scroll((*scroll, 0)), content);
             }
 
             let fw = foot.width as usize;
             let flines = vec![
                 Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
-                modal_footer(&[("esc / ?", "close")], fw),
+                modal_footer(if two_col { &[("esc / ?", "close")] } else { &[("↑ ↓", "scroll"), ("esc / ?", "close")] }, fw),
             ];
             f.render_widget(Paragraph::new(flines), foot);
         }
@@ -1765,7 +1633,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             f.render_widget(Clear, r);
             let (title, yes, no) = match then {
                 crate::app::Confirm::Dispatch(_) => ("Start change", "start", "keep draft"),
-                crate::app::Confirm::CloseOut(_) => ("Finish change", "finish", "cancel"),
+                crate::app::Confirm::CloseOut(_) => ("Clean up change", "clean up", "cancel"),
                 crate::app::Confirm::Discard(_) => ("Discard draft", "discard", "cancel"),
             };
             let blk = dialog(title, AMBER);
@@ -1828,7 +1696,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let want = (wrapped + options.len() + 10) as u16;
             let r = centered(area, max_w, want.min(area.height.saturating_sub(2)));
             f.render_widget(Clear, r);
-            let blk = dialog(&format!("{name} asks"), AMBER);
+            let blk = dialog(&format!("Answer {name}"), AMBER);
             let inner = blk.inner(r);
             f.render_widget(blk, r);
 
@@ -1848,7 +1716,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let bw = bottom.width as usize;
             let mut lines = vec![Line::raw("")];
             if options.is_empty() {
-                lines.push(Line::from(dim("No numbered choices detected. Press s to reply or g to jump to the pane.")));
+                lines.push(Line::from(dim("No numbered choices. Press m to message or g to go to the agent.")));
             }
             for (i, o) in options.iter().enumerate() {
                 let on = i == *sel;
@@ -1871,7 +1739,8 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
                 ));
             }
             lines.push(Line::from(Span::styled("─".repeat(bw), Style::new().fg(BORDER).bg(BG_ELEVATED))));
-            lines.push(modal_footer(&[("1-9 / ↵", "answer"), ("s", "say"), ("g", "go there"), ("esc", "close")], bw));
+            let keys = [("1-9 / ↵", "answer"), ("m", "message"), ("g", "go to agent"), ("esc", "close")];
+            lines.push(modal_footer(&keys[usize::from(options.is_empty())..], bw));
             f.render_widget(Paragraph::new(lines), bottom);
         }
         Modal::Preview(crate::app::Preview { title, text, targets, sel, scroll, edited }) => {
@@ -1902,9 +1771,9 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
 
             let bw = bottom.width as usize;
             let capacity = bottom.height.saturating_sub(4) as usize;
-            let start = (sel + 1).saturating_sub(capacity);
+            let start = (*sel + 1).saturating_sub(capacity);
             let heading = if targets.len() > 1 {
-                format!("Send to · {} of {}", sel + 1, targets.len())
+                format!("Send to · {} of {}", *sel + 1, targets.len())
             } else {
                 "Send to".into()
             };
@@ -1978,7 +1847,8 @@ mod tests {
         let agent = Pane { block: "b1".into(), status: Some("blocked".into()), app: Some("claude-code".into()), msg: Some("Allow edit to src/retry.rs?".into()), name: "Retry webhook deliveries".into(), ..Default::default() };
         let group = Group { id: "b1".into(), agent: Some(agent), name: "Retry webhook deliveries".into(), app: Some("claude-code".into()), ended: false, cards: vec![Card { pr, column: Column::Review, reason: None, fixer: None }] };
         app.view = View { missions: vec![mv], sessions: vec![SessionView { id: "s".into(), short: "a1b2c3".into(), label: "billing".into(), groups: vec![group], older: 0 }], connected: true, ..Default::default() };
-        app.view.inbox = crate::board::inbox::queue(&app.view.sessions, &app.view.missions, &Default::default(), now_ms());
+        let seen = [(format!("findings:{}", app.view.missions[0].m.pr.as_ref().unwrap()), now_ms() - 60_000)].into();
+        app.view.inbox = crate::board::inbox::queue(&app.view.sessions, &app.view.missions, &seen, now_ms());
         app
     }
 
@@ -1992,9 +1862,15 @@ mod tests {
         let mut next = app.view.clone();
         let mut new = next.missions[0].clone();
         new.m.id = "billing".into();
+        new.m.pr = Some("https://github.com/acme/billing-api/pull/466".into());
+        new.pr.as_mut().unwrap().url = new.m.pr.clone().unwrap();
         next.missions.push(new);
         next.missions[0].threads.reverse();
+        let mut seen = crate::board::inbox::waits(&next.inbox, &Default::default(), |_| false);
+        seen.insert("findings:https://github.com/acme/billing-api/pull/466".into(), now_ms() - 120_000);
+        next.inbox = crate::board::inbox::queue(&next.sessions, &next.missions, &seen, now_ms());
         app.update(next);
+        assert_eq!(app.selected_index(), 1);
         app.on_key(KeyEvent::from(KeyCode::Char('y')));
         assert!(matches!(rx.try_recv(), Ok(Cmd::Verdict { id, thread, verdict: Some(Verdict::Keep), .. })
             if id == "retry" && thread == "a"));
@@ -2115,7 +1991,205 @@ mod tests {
     }
 
     #[test]
-    fn inbox_opens_from_each_view_and_the_rendered_badge_without_replacing_detail() {
+    fn fix_and_saved_drop_skip_decided_findings_and_wrap() {
+        use KeyCode::{Char, Enter, Up};
+        let mut app = demo();
+        let threads = &mut app.view.missions[0].threads;
+        threads.push(Thread { id: "c".into(), ..Default::default() });
+        threads.push(Thread { id: "d".into(), ..Default::default() });
+        app.on_key(KeyEvent::from(Char('f')));
+        let footer = screen(&mut app, 72, 24);
+        let footer = footer.lines().last().unwrap();
+        assert!(footer.contains("Findings") && footer.contains("n  drop") && footer.contains("esc"));
+        app.on_key(KeyEvent::from(Char('y')));
+        assert_eq!(app.verdicts, Some(2));
+        app.view.missions[0].m.verdicts.insert("a".into(), Judged { verdict: Verdict::Keep, note: String::new(), sent: None });
+        for key in [Char('j'), Char('n'), Char('x')] {
+            app.on_key(KeyEvent::from(key));
+        }
+        assert_eq!(app.verdicts, Some(3));
+        app.on_key(KeyEvent::from(Enter));
+        assert_eq!(app.verdicts, Some(2));
+        app.on_key(KeyEvent::from(Up));
+        assert_eq!(app.verdicts, Some(1));
+    }
+
+    #[test]
+    fn standalone_and_change_requests_share_badge_and_wait_columns() {
+        use crate::board::inbox::{queue, waits};
+        let mut app = demo();
+        app.view = crate::demo::view();
+        let v = &mut app.view;
+        let seen = waits(&v.inbox, &Default::default(), |_| false);
+        v.missions.retain(|m| !matches!(m.m.id.as_str(), "sso-timeout" | "export-rounding"));
+        v.inbox = queue(&v.sessions, &v.missions, &seen, now_ms());
+        for width in [72, 100, 150] {
+            let frame = screen(&mut app, width, 40);
+            let columns = |badge, wait| {
+                let line = frame.lines().find(|l| l.contains(badge) && l.contains(wait)).unwrap();
+                (line.split_once(badge).unwrap().0.width(), line.split_once(wait).unwrap().0.width())
+            };
+            let change = columns("Decide", "31m");
+            assert_eq!(columns("Fix CI", "18m"), change);
+            assert_eq!(columns("Answer", "6m"), change);
+        }
+    }
+
+    #[test]
+    fn standalone_requests_keep_waits_detail_and_keys_when_their_changes_disappear() {
+        use crate::board::inbox::{queue, waits};
+        use crate::engine::Cmd;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = crate::demo::view();
+        let key = |c| KeyEvent::from(KeyCode::Char(c));
+        app.on_key(key('j'));
+        let mut next = app.view.clone();
+        let seen = waits(&next.inbox, &Default::default(), |_| false);
+        next.missions.clear();
+        next.sessions.reverse();
+        next.inbox = queue(&next.sessions, &[], &seen, now_ms());
+        app.update(next);
+        assert_eq!(app.selected(), Some(Row::Card(0, 0, 0)));
+        for width in [60, 72, 140] {
+            let text = screen(&mut app, width, 30);
+            assert!(text.lines().any(|l| l.contains("Raise the SSO") && l.contains("18m") && l.contains("Fix CI")), "{text}");
+            assert!(text.lines().any(|l| l.contains("Fix export") && l.contains("6m") && l.contains("Answer")));
+            assert!(!text.contains("╰─") && !text.contains("Top: review"));
+        }
+        app.on_key(key(' '));
+        assert!(screen(&mut app, 72, 24).contains("acme/web#1204"));
+        app.on_key(key('c'));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::CiRound { url }) if url.ends_with("/web/pull/1204")));
+        app.on_key(key('o'));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Open { url }) if url.ends_with("/web/pull/1204")));
+        app.on_key(key('j'));
+        assert!(screen(&mut app, 72, 24).contains("Allow edit to src/export/csv.rs?"));
+        app.on_key(key('a'));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Question { block }) if block == "export-rounding-impl"));
+        app.on_key(key('g'));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Focus { block }) if block == "export-rounding-impl"));
+        app.on_key(key('s'));
+        assert!(app.modal.is_none() && rx.try_recv().is_err());
+        app.on_key(key('m'));
+        assert!(matches!(app.modal, Some(Modal::Input { then: crate::app::After::Say(_), .. })));
+    }
+
+    #[test]
+    fn compact_changes_reclaim_the_track_for_the_title_and_action() {
+        let mut app = demo();
+        app.view = crate::demo::view();
+        let frame = screen(&mut app, 72, 24);
+        assert!(frame.contains("Close the books per tenant timezone") && frame.contains("Merge on GitHub"));
+        assert!(!frame.contains("CIReady") && !frame.contains("Top: review") && !frame.contains("↻"));
+        app.on_key(KeyEvent::from(KeyCode::Char('2')));
+        let agents = screen(&mut app, 140, 40);
+        assert!(!agents.contains("blocked") && agents.contains("Answer") && agents.contains("Decide") && agents.contains("Fix CI"));
+    }
+
+    #[test]
+    fn message_key_also_works_for_a_question_without_numbered_choices() {
+        let mut app = demo();
+        app.on_msg(crate::engine::UiMsg::Question {
+            block: "b1".into(), name: "octo".into(), screen: "Which branch?".into(), options: vec![],
+        });
+        app.on_key(KeyEvent::from(KeyCode::Char('s')));
+        let frame = screen(&mut app, 72, 24);
+        assert!(frame.contains("Press m to message") && !frame.contains("1-9 /"));
+        app.on_key(KeyEvent::from(KeyCode::Char('m')));
+        assert!(matches!(app.modal, Some(Modal::Input { then: crate::app::After::Say(block), .. }) if block == "b1"));
+    }
+
+    #[test]
+    fn help_scrolls_to_the_last_key_and_only_esc_or_question_mark_closes_it() {
+        use KeyCode::{Char, End, Enter, Esc, Up};
+        let mut app = demo();
+        for close in [Esc, Char('?')] {
+            app.on_key(KeyEvent::from(Char('?')));
+            let top = screen(&mut app, 72, 24);
+            assert!(top.contains("NAVIGATION") && top.contains("scroll") && !top.contains("open thread"));
+            for key in [Char('q'), Char('n'), Enter, End] {
+                app.on_key(KeyEvent::from(key));
+            }
+            let end = screen(&mut app, 72, 24);
+            assert!(end.contains("FINDINGS") && end.contains("send to builder, back") && end.contains("drop with reason"), "{end}");
+            app.on_key(KeyEvent::from(Up));
+            assert!(!screen(&mut app, 72, 24).contains("send to builder, back"));
+            app.on_key(KeyEvent::from(close));
+            assert!(app.modal.is_none() && !app.quit);
+        }
+    }
+
+    #[test]
+    fn notices_keep_draft_start_back_and_help_visible_and_cleanup_explains_open_pr() {
+        let mut app = demo();
+        app.view = crate::demo::view();
+        app.on_key(KeyEvent::from(KeyCode::Char('x')));
+        let confirm = screen(&mut app, 100, 30);
+        assert!(confirm.contains("Clean up") && confirm.contains("The PR stays open"));
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        app.edited_brief("dark-mode-charts");
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+        let frame = screen(&mut app, 72, 24);
+        assert!(frame.contains("Draft saved"));
+        let footer = frame.lines().last().unwrap();
+        assert!(footer.contains("d  start build") && footer.contains("esc") && footer.contains("?  help"), "{footer}");
+        app.view.issues.clear();
+        app.on_key(KeyEvent::from(KeyCode::Char('3')));
+        let issues = screen(&mut app, 120, 30);
+        assert!(issues.matches("n  new change").count() >= 2 && !issues.contains("start a change"), "{issues}");
+    }
+
+    #[test]
+    fn draft_keeps_issue_and_edits_through_invalid_repo_and_missing_clone() {
+        use crate::app::{F_IMPL, F_REPO, F_SOURCE};
+        use crate::engine::{Cmd, UiMsg};
+        use crossterm::event::KeyModifiers;
+        use KeyCode::{BackTab, Char, Enter, Tab};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = crate::demo::view();
+        app.tab = crate::app::Tab::Triage;
+        let issue = app.view.issues[0].clone();
+        let ctrl = |c| KeyEvent::new(Char(c), KeyModifiers::CONTROL);
+        for key in [Enter, BackTab, BackTab, Char('b'), Tab] {
+            app.on_key(KeyEvent::from(key));
+        }
+        assert!(matches!(&app.modal, Some(Modal::Form(f)) if f.at == F_SOURCE));
+        app.on_key(KeyEvent::from(Tab));
+        assert!(matches!(&app.modal, Some(Modal::Form(f)) if f.at == F_IMPL));
+        for _ in 0..3 { app.on_key(KeyEvent::from(BackTab)); }
+        app.on_key(ctrl('u'));
+        app.on_key(KeyEvent::from(Char('/')));
+        app.on_key(ctrl('s'));
+        assert!(rx.try_recv().is_err());
+        assert!(screen(&mut app, 72, 24).contains("Name the repo as owner/name"));
+        app.on_key(ctrl('u'));
+        for c in issue.repo.chars() { app.on_key(KeyEvent::from(Char(c))); }
+        for _ in 0..2 {
+            app.on_key(ctrl('s'));
+            app.on_key(ctrl('s'));
+            let Ok(Cmd::NewMission(d)) = rx.try_recv() else { panic!("missing draft") };
+            assert_eq!((&d.title, &d.body, &d.repo), (&issue.title, &issue.body, &issue.repo));
+            assert_eq!(d.source.as_ref(), Some(&issue.url));
+            assert_eq!(d.branch, "b");
+            assert!(rx.try_recv().is_err());
+            app.on_msg(UiMsg::DraftError("No clone of acme/billing-api".into()));
+            assert!(matches!(&app.modal, Some(Modal::Form(f)) if f.at == F_REPO && !f.saving));
+            let page = screen(&mut app, 100, 30);
+            let mut lines = page.lines().skip_while(|l| !l.contains("Repo"));
+            assert!(lines.next().unwrap().contains("acme/billing-api"));
+            assert!(lines.next().unwrap().contains("No clone"));
+            let narrow = screen(&mut app, 64, 24);
+            for end in ["auto", "No agent starts yet.", "in a new window.", "Pass limit: 4.", "cancel"] {
+                assert!(narrow.lines().any(|l| l.ends_with(end)), "{narrow}");
+            }
+        }
+    }
+
+    #[test]
+    fn shortcut_and_badge_jump_from_each_view_to_the_oldest_request() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
         let mut app = demo();
         app.view = crate::demo::view();
@@ -2123,23 +2197,23 @@ mod tests {
             for key in [tab, 'j', ' '] {
                 app.on_key(KeyEvent::from(KeyCode::Char(key)));
             }
-            let before = app.selected();
             app.on_key(KeyEvent::from(KeyCode::Char('i')));
+            assert_eq!(app.tab, Tab::Missions);
+            assert!(!app.detail);
+            assert_eq!(app.mission().unwrap().m.id, "retry-webhooks");
             let text = screen(&mut app, 100, 30);
             let header = text.lines().nth(2).unwrap();
-            assert!(header.contains("oldest first") && header.contains("Ready"));
-            for label in ["4 need you", "Decide on findings", "CI failed", "Builder asks", "Ready to merge", "billing", "web"] {
+            assert!(header.contains("NEEDS YOU") && header.contains("Ready"));
+            for label in ["◆ 4 need you", "Decide   31m", "Fix CI   18m", "Answer   6m", "Merge   2m", "billing", "web"] {
                 assert!(text.contains(label), "missing {label}:\n{text}");
             }
             app.on_key(KeyEvent::from(KeyCode::Char('f')));
             assert!(screen(&mut app, 100, 30).contains("Fix or drop"));
             app.on_key(KeyEvent::from(KeyCode::Esc));
-            assert_eq!(app.inbox, Some(0));
-            app.on_key(KeyEvent::from(KeyCode::Esc));
-            assert!(app.detail && app.inbox.is_none());
-            assert_eq!(app.selected(), before);
+            assert!(!app.detail && app.selected_index() == 0);
         }
         for width in [72, 100, 140] {
+            app.on_key(KeyEvent::from(KeyCode::Char('2')));
             let text = screen(&mut app, width, 30);
             let x = text.lines().next().unwrap().split_once("◆ 4").unwrap().0.width() as u16;
             let click = |column, row| MouseEvent {
@@ -2147,12 +2221,13 @@ mod tests {
             };
             assert!(!app.on_mouse(click(x, 1)) && !app.on_mouse(click(width - 1, 0)));
             assert!(app.on_mouse(click(x, 0)));
-            app.on_key(KeyEvent::from(KeyCode::Esc));
+            assert_eq!(app.tab, Tab::Missions);
+            assert_eq!(app.selected_index(), 0);
         }
     }
 
     #[test]
-    fn inbox_uses_the_asking_reviewer_and_restores_a_regrouped_change() {
+    fn go_and_answer_use_the_asking_reviewer_and_selection_survives_regrouping() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(tx);
         let mut v = crate::demo::view();
@@ -2162,7 +2237,7 @@ mod tests {
         app.view = v.clone();
         app.on_key(key('i'));
         v.missions[index].reviewer = Some("blocked".into());
-        v.missions[index].status.needs = Some("Reviewer has a question".into());
+        v.missions[index].status.needs = Some("Answer reviewer".into());
         v.inbox = crate::board::inbox::queue(&v.sessions, &v.missions, &Default::default(), now_ms());
         app.update(v);
         assert_eq!(app.mission().unwrap().m.id, "retry-webhooks");
@@ -2175,55 +2250,9 @@ mod tests {
         app.on_key(key('g'));
         assert!(matches!(rx.try_recv(), Ok(crate::engine::Cmd::Question { block: b }) if b == block));
         assert!(matches!(rx.try_recv(), Ok(crate::engine::Cmd::Focus { block: b }) if b == block));
-        let mut next = crate::demo::view();
-        let retry = next.missions.iter_mut().find(|m| m.m.id == "retry-webhooks").unwrap();
-        retry.status.needs = None;
-        retry.status.stage = Stage::Fixing;
-        next.inbox = crate::board::inbox::queue(&next.sessions, &next.missions, &Default::default(), now_ms());
-        app.update(next);
-        app.on_key(KeyEvent::from(KeyCode::Esc));
-        assert_eq!(app.mission().unwrap().m.id, "retry-webhooks");
-    }
-
-    #[test]
-    fn inbox_dispatches_to_the_selected_request_and_advances_only_on_resolution() {
-        use crate::engine::Cmd;
-        use KeyCode::{Char, Down};
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(tx);
-        app.view = crate::demo::view();
-        app.tab = Tab::Triage;
-        let press = |app: &mut App, k| app.on_key(KeyEvent::from(k));
-        press(&mut app, Char('i'));
-        press(&mut app, Char('f'));
-        press(&mut app, Char('y'));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Verdict { id, thread, .. }) if id == "retry-webhooks" && thread == "t1"));
-        let mut next = app.view.clone();
-        next.inbox.remove(0);
-        app.update(next);
-        assert!(app.verdicts.is_none());
-        press(&mut app, Char('c'));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::CiRound { url }) if url.ends_with("/web/pull/1204")));
-        assert_eq!(app.inbox, Some(0));
-        press(&mut app, Down);
-        let mut next = app.view.clone();
-        next.inbox.remove(0);
-        app.update(next);
-        for key in ['a', 'g'] {
-            press(&mut app, Char(key));
-            assert!(matches!(rx.try_recv(), Ok(Cmd::Question { block } | Cmd::Focus { block }) if block == "export-rounding-impl"));
-        }
-        press(&mut app, Down);
-        press(&mut app, Char('o'));
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Open { url }) if url.ends_with("/ledger/pull/88")));
-        let mut next = app.view.clone();
-        next.inbox.clear();
-        next.missions.retain(|m| !m.needs_you());
-        app.update(next);
-        let resting = screen(&mut app, 100, 30);
-        assert!(resting.contains("Inbox is empty") && resting.contains("Usage alerts per plan"));
-        press(&mut app, Char('o'));
-        assert!(rx.try_recv().is_err(), "must not act on the issue underneath");
+        app.update(crate::demo::view());
+        assert_eq!(app.mission().unwrap().m.id, "usage-alerts");
+        assert!(app.selected_index() >= app.view.needs_count());
     }
 
     #[test]
@@ -2231,7 +2260,16 @@ mod tests {
         let mut app = demo();
         app.view = crate::demo::view();
         let map = screen(&mut app, 100, 30);
+        assert!(map.contains("Top: review") && map.contains("Loop: one pass") && map.contains("Beads: findings") && map.contains("Bottom: CI"));
+        let mut lines = map.lines().skip_while(|l| !l.contains("Retry webhook deliveries"));
+        let review = lines.next().unwrap();
+        assert!(review.contains('↻') && review.contains("✓×?"));
+        let checks = lines.next().unwrap();
+        assert!(checks.contains('╰') && !checks.contains(['×', '?']));
         assert!(map.contains("CI ✓") && map.contains("CI ✗") && map.contains("CI …"));
+        let mut sso = map.lines().skip_while(|l| !l.contains("SSO login"));
+        assert!(sso.next().unwrap().contains("Fix CI"));
+        assert!(sso.next().unwrap().contains("CI failed · web"));
         assert!(map.lines().any(|l| l.matches('↻').count() == 2 && l.contains("pass 2")));
         assert!(map.contains("1 fix · 1 drop · 1 pending"));
         app.on_key(KeyEvent::from(KeyCode::Char(' ')));
@@ -2241,7 +2279,13 @@ mod tests {
         assert!(screen(&mut app, 100, 30).contains("DRAFTS"));
 
         app.view.missions = vec![app.mission().unwrap().clone(); 18];
-        app.view.missions[0].m.title = "Last visible change".into();
+        app.view.sessions.clear();
+        for (i, m) in app.view.missions.iter_mut().enumerate() {
+            m.m.id = format!("billing-{i}");
+            m.m.pr = Some(format!("https://github.com/acme/billing-api/pull/{}", 100 + i));
+        }
+        app.view.missions[17].m.title = "Last visible change".into();
+        app.view.inbox = crate::board::inbox::queue(&[], &app.view.missions, &Default::default(), now_ms());
         app.on_key(KeyEvent::from(KeyCode::End));
         let scrolled = screen(&mut app, 100, 30);
         assert!(scrolled.lines().any(|l| l.contains("NEEDS YOU") && l.contains("Build") && l.contains("Ready")));
@@ -2286,7 +2330,9 @@ mod tests {
         app.on_key(KeyEvent::from(KeyCode::Left));
         let manual = screen(&mut app, 100, 30);
         assert!(manual.contains("manual") && manual.contains("Same model family"));
-        app.on_key(KeyEvent::from(KeyCode::Tab));
+        for _ in 0..2 {
+            app.on_key(KeyEvent::from(KeyCode::BackTab));
+        }
         app.on_key(KeyEvent::new(KeyCode::Char('u'), crossterm::event::KeyModifiers::CONTROL));
         assert!(screen(&mut app, 100, 30).contains("Original issue #481"));
     }
@@ -2331,6 +2377,7 @@ mod tests {
             app.on_key(KeyEvent::from(KeyCode::Down));
         }
         let wall = screen(&mut app, 100, 30);
+        assert!(wall.contains("PR 7 of 7"));
         assert!(wall.lines().any(|l| l.contains("Retry webhook deliveries") && l.contains("Second agent")));
         assert!(wall.lines().any(|l| l.contains("└─ #782")));
         assert!(wall.contains("acme/billing-api#782  Cap webhook retries at expiry"));
@@ -2481,6 +2528,8 @@ mod tests {
         app.on_key(KeyEvent::from(KeyCode::Char(' ')));
         let s = screen(&mut app, 150, 40);
         let top_detail: String = s.lines().take(10).collect::<Vec<_>>().join("\n");
+        assert_eq!(s.to_uppercase().matches("ACTIVITY").count(), 1);
+        assert!(s.contains("TIMELINE") && s.contains("retry-webhooks.md") && !s.contains("/briefs/"));
         assert!(top_detail.contains("Decide pass 1 ↻"), "repeating loop stepper missing pass/loop marker:\n{top_detail}");
         assert_eq!(top_detail.matches("pass 1").count(), 1, "duplicate pass in detail header:\n{top_detail}");
         assert_eq!(top_detail.matches("Decide").count(), 1, "stage duplicated: {top_detail}");

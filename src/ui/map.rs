@@ -32,7 +32,6 @@ pub(super) fn weave(m: &MissionView) -> Weave {
 
 pub(super) fn axis(f: &mut Frame, r: Rect) {
     for (pct, label) in [(6, "Brief"), (24, "Build"), (52, "Review"), (78, "CI"), (94, "Ready")] {
-        let label = if r.width < 34 && pct == 6 { "New" } else { label };
         let x = (r.x + (r.width * pct / 100).saturating_sub(label.len() as u16 / 2))
             .min(r.right().saturating_sub(label.len() as u16));
         f.render_widget(dim(label), Rect::new(x, r.y, label.len() as u16, 1));
@@ -94,13 +93,13 @@ pub(super) fn strands(f: &mut Frame, graphics: &mut Option<graphics::Graphics>, 
     mark(at(78), lower, ci.0, ci.1);
     let loops = data.passes.min(5) as u16;
     for i in 0..loops {
-        mark(at(52) + i * 2 + 1 - loops, upper, "↻", PURPLE);
+        mark(at(52) + i - loops / 2, upper, "↻", PURPLE);
     }
     let [fix, drop, pending] = data.decisions;
     for (i, (n, glyph, color)) in [(fix, "✓", GREEN), (drop, "×", RED), (pending, "?", AMBER)].into_iter().enumerate()
     {
         if n > 0 {
-            mark(at(52) + i as u16 * 2 - 2, lower, glyph, color);
+            mark(at(52) + 4 + i as u16, upper, glyph, color);
         }
     }
 }
@@ -116,15 +115,85 @@ fn offset(heights: &[u16], selected: usize, height: u16) -> usize {
     start
 }
 
+fn session(view: &crate::engine::View, id: &str) -> String {
+    match view.sessions.iter().find(|s| s.id == id) {
+        Some(s) if !s.label.is_empty() => s.label.clone(),
+        Some(s) => s.short.clone(),
+        None => crate::rex::short_id(id),
+    }
+}
+
+fn action_width(width: usize) -> usize {
+    (width * 28 / 100).min(44)
+}
+
+fn state_line(app: &App, index: usize, label: &str) -> Vec<Span<'static>> {
+    let mut spans = vec![status_pill(label)];
+    if let Some(item) = app.view.inbox.get(index) {
+        spans.push(soft(format!("  {}", waited(Some(item.since), now_ms()))));
+    }
+    spans
+}
+
+/// A compact change or a standalone request, with no track.
+pub(super) fn plain(app: &App, row: &Row, index: usize, width: usize, on: bool, bg: Color) -> Text<'static> {
+    let v = &app.view;
+    let (title, meta, label) = match *row {
+        Row::Mission(i) => {
+            let m = &v.missions[i];
+            let mut meta = m.m.repo.clone();
+            if let Some(p) = &m.pr {
+                meta.push_str(&format!(" #{}", p.number));
+            }
+            if let Some(n) = &m.status.needs && n != m.label() {
+                meta.push_str(&format!(" · {n}"));
+            }
+            if m.needs_you() {
+                meta.push_str(&format!(" · {}", session(v, &m.m.session)));
+            }
+            (&m.m.title, meta, m.label())
+        }
+        Row::Agent(s, g) => {
+            let group = &v.sessions[s].groups[g];
+            let question = group.agent.as_ref().and_then(|a| a.msg.as_deref()).unwrap_or("Agent question");
+            (&group.name, format!("{} · {question}", session(v, &v.sessions[s].id)), "Answer")
+        }
+        Row::Card(s, g, c) => {
+            let group = &v.sessions[s].groups[g];
+            let pr = &group.cards[c].pr;
+            let meta = format!("{} · {} #{} · {}", session(v, &v.sessions[s].id), pr.repo, pr.number, group.name);
+            (&pr.title, meta, "Fix CI")
+        }
+        _ => unreachable!(),
+    };
+    let state = state_line(app, index, label);
+    let reserved = action_width(width).saturating_sub(1).max(state.iter().map(Span::width).sum());
+    let room = width.saturating_sub(2 + reserved);
+    let title = trunc(title, room.saturating_sub(1));
+    let bar = Span::styled(if on { "▎ " } else { "  " }, Style::new().fg(ACCENT));
+    let gap = " ".repeat(room.saturating_sub(title.width()));
+    let mut first = vec![bar.clone(), Span::styled(title, Style::new().fg(TEXT).bold()), Span::raw(gap)];
+    first.extend(state);
+    Text::from(vec![
+        pad_line(first, width, bg),
+        pad_line(vec![bar, dim(trunc(&meta, width.saturating_sub(2)))], width, bg),
+    ])
+}
+
 pub(super) fn changes(f: &mut Frame, app: &mut App, area: Rect) {
     let rows = app.mission_rows();
     let selected = rows.iter().enumerate().filter(|(_, r)| r.selectable()).nth(app.selected_index()).unwrap().0;
     let dock = if app.wide { (area.height / 3).clamp(7, 12) } else { 0 };
-    let row_h = if area.height - dock >= 24 { 3 } else { 2 };
+    let graph_w = (area.width * 35 / 100).min(48);
+    let graph = graph_w >= 34 && rows.iter().any(|r| matches!(r, Row::Mission(_)));
+    let legend = "  Top: review  ·  Loop: one pass  ·  Beads: findings (fix / drop / pending)  ·  Bottom: CI";
+    let key = graph && legend.width() <= area.width as usize && area.height - dock >= 16;
+    // Borrow the legend line from the detail dock before dropping a whole track.
+    let room = area.height - dock.max(u16::from(key));
+    let row_h = if graph && room >= 24 { 3 } else { 2 };
     let heights: Vec<_> = rows.iter().map(|r| if r.selectable() { row_h } else { 1 }).collect();
-    let h = (area.height - dock).min(heights.iter().copied().fold(0, u16::saturating_add));
-    let graph_w = (area.width * 35 / 100).clamp(26, 48);
-    let right_w = (area.width * 28 / 100).min(44);
+    let h = room.min(heights.iter().copied().fold(0, u16::saturating_add));
+    let right_w = action_width(area.width as usize) as u16;
     let left_w = area.width - right_w - graph_w;
     let graph_x = area.x + left_w;
     let mut start = offset(&heights, selected, h);
@@ -136,35 +205,50 @@ pub(super) fn changes(f: &mut Frame, app: &mut App, area: Rect) {
         {
             f.render_widget(
                 Span::styled(format!("  {}", title.to_uppercase()), Style::new().fg(DIM).bold()),
-                Rect::new(area.x, y, left_w, 1),
+                Rect::new(area.x, y, if graph { left_w } else { area.width }, 1),
             );
             y += 1;
         }
     }
-    axis(f, Rect::new(graph_x, area.y, graph_w, 1));
-    let mut alternate = rows[..start].iter().filter(|r| r.selectable()).count() % 2 != 0;
+    if graph {
+        axis(f, Rect::new(graph_x, area.y, graph_w, 1));
+    }
+    if key {
+        f.render_widget(dim(legend), Rect::new(area.x, area.y + 1, area.width, 1));
+    }
+    let mut index = rows[..start].iter().filter(|r| r.selectable()).count();
     for (i, row) in rows.iter().enumerate().skip(start) {
+        if key && y == area.y + 1 {
+            y += 1;
+        }
         let height = heights[i];
-        if y + height > area.y + h {
+        if y + height > area.y + h + u16::from(key) {
             break;
         }
         let band = Rect::new(area.x, y, area.width, height);
-        let graph = Rect::new(graph_x, y, graph_w, height);
         if let Row::Heading(title) = row {
             f.render_widget(Span::styled(format!("  {}", title.to_uppercase()), Style::new().fg(DIM).bold()), band);
-        } else if let Row::Mission(index) = row {
-            let m = &app.view.missions[*index];
-            let data = weave(m);
+        } else {
             let on = i == selected;
             let bg = if on {
                 BG_SELECTED
-            } else if alternate {
+            } else if index % 2 != 0 {
                 BG_SURFACE
             } else {
                 BG_BASE
             };
-            alternate = !alternate;
             f.render_widget(Block::new().style(Style::new().bg(bg)), band);
+            let position = index;
+            index += 1;
+            if !graph || !matches!(row, Row::Mission(_)) {
+                f.render_widget(Paragraph::new(plain(app, row, position, band.width as usize, on, bg)), band);
+                y += height;
+                continue;
+            }
+            let Row::Mission(mi) = row else { unreachable!() };
+            let m = &app.view.missions[*mi];
+            let data = weave(m);
+            let graph = Rect::new(graph_x, y, graph_w, height);
             let width = left_w as usize - 3;
             let repo = if width < 30 { m.m.repo.rsplit('/').next().unwrap_or_default() } else { &m.m.repo };
             let mut meta = vec![dim(trunc(repo, width.saturating_sub(if m.pr.is_some() { 12 } else { 0 })))];
@@ -183,7 +267,7 @@ pub(super) fn changes(f: &mut Frame, app: &mut App, area: Rect) {
                     f.buffer_mut()[(area.x, yy)].set_symbol("▎").set_fg(ACCENT);
                 }
             }
-            let mut state = vec![mission_stage_pill(m)];
+            let mut state = state_line(app, position, m.label());
             if data.passes > 0 {
                 state.push(dim(format!("  pass {}", data.passes)));
             }
@@ -214,13 +298,15 @@ pub(super) fn changes(f: &mut Frame, app: &mut App, area: Rect) {
                 _ => DIM,
             };
             let right = Rect::new(graph.right() + 1, y, right_w - 2, 2);
-            let action =
-                if text.width() > right.width as usize && m.status.stage == Stage::Verdicts && data.decisions[2] > 0 {
-                    format!("{} pending", data.decisions[2])
-                } else {
-                    trunc(text, right.width as usize)
-                };
-            let action = Span::styled(action, Style::new().fg(color));
+            let mut action = text.to_string();
+            if m.needs_you() {
+                let session = session(&app.view, &m.m.session);
+                if text.width() + 3 + session.width() > right.width as usize && data.decisions[2] > 0 && m.status.stage == Stage::Verdicts {
+                    action = format!("{} pending", data.decisions[2]);
+                }
+                action.push_str(&format!(" · {session}"));
+            }
+            let action = Span::styled(trunc(&action, right.width as usize), Style::new().fg(color));
             f.render_widget(Paragraph::new(vec![Line::from(state), Line::from(action)]), right);
             strands(f, &mut app.graphics, graph, data, bg);
         }
@@ -307,14 +393,24 @@ pub(super) fn agents(f: &mut Frame, app: &App, area: Rect) {
             let x = r.x;
             let w = r.width;
             f.render_widget(Block::new().style(Style::new().bg(bg)), r);
-            let mut header = vec![state_glyph(app, Some(status)), soft(format!(" {status}"))];
+            let mut header = vec![state_glyph(app, Some(status)), soft(format!(" {}", agent_label(app, &group.id, status)))];
             if let Some(since) = pane.and_then(|p| p.since) {
                 header.push(dim(format!(" · {}", waited(Some(since), now_ms()))));
             }
             let provider = group.app.as_deref().unwrap_or("terminal");
+            let position = if group.cards.len() > (h - 4) as usize {
+                if on && selected > tile.start {
+                    format!("  PR {} of {}", selected - tile.start, group.cards.len())
+                } else {
+                    format!("  {} PRs", group.cards.len())
+                }
+            } else { String::new() };
             let mut text = vec![
                 Line::from(header),
-                Line::from(Span::styled(trunc(&group.name, (w - 4) as usize), Style::new().fg(TEXT).bold())),
+                Line::from(vec![
+                    Span::styled(trunc(&group.name, ((w - 4) as usize).saturating_sub(position.width())), Style::new().fg(TEXT).bold()),
+                    dim(position),
+                ]),
             ];
             if let Some(msg) = pane.and_then(|p| p.msg.as_deref()).filter(|s| !s.is_empty()) {
                 let color = if status == "blocked" { AMBER } else { DIM };

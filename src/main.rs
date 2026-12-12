@@ -30,9 +30,6 @@ const WAITED_INTERVAL: Duration = Duration::from_secs(60);
 const TOAST_TTL: Duration = Duration::from_millis(5_050);
 
 fn spinner_visible(app: &App) -> bool {
-    if app.inbox.is_some() {
-        return false;
-    }
     match app.tab {
         Tab::Missions => app
             .view
@@ -50,11 +47,8 @@ fn spinner_visible(app: &App) -> bool {
 }
 
 fn waited_visible(app: &App) -> bool {
-    if app.inbox.is_some() {
-        return true;
-    }
     match app.tab {
-        Tab::Missions => false,
+        Tab::Missions => !app.view.inbox.is_empty(),
         Tab::Agents => app
             .view
             .sessions
@@ -250,6 +244,7 @@ async fn main() -> Result<()> {
                             engine::UiMsg::Preview { .. } => "preview",
                             engine::UiMsg::Info(_) => "info",
                             engine::UiMsg::Error(_) => "error",
+                            engine::UiMsg::DraftError(_) => "draft_error",
                             engine::UiMsg::Edit { .. } => "edit",
                         };
                         timing::mark("ui_msg", tag);
@@ -355,6 +350,9 @@ async fn run_demo() -> Result<()> {
                     _ => {}
                 },
                 Some(c) = cmds.recv() => {
+                    if matches!(c, Cmd::NewMission(_)) {
+                        app.modal = None;
+                    }
                     app.toast(format!("Demo: would {}", demo_verb(&c)), false);
                     dirty = true;
                 }
@@ -384,8 +382,8 @@ fn demo_verb(c: &Cmd) -> &'static str {
         Cmd::Say { .. } => "send that",
         Cmd::Dispatch { .. } => "start the change",
         Cmd::Review { .. } => "start a review pass",
-        Cmd::SendRound { .. } => "send feedback",
-        Cmd::CloseOut { .. } => "finish the change",
+        Cmd::SendRound { .. } => "send to builder",
+        Cmd::CloseOut { .. } => "clean up the change",
         Cmd::NewMission(_) => "write the brief",
         Cmd::Verdict { .. } => "record the decision",
         _ => "do that",
@@ -465,6 +463,10 @@ mod tests {
         // Demo view on Missions has a working implementer -> 120ms spinner cadence.
         app.view = demo::view();
         assert_eq!(next_redraw_deadline(&app, now), Some(now + SPINNER_INTERVAL));
+
+        app.view.missions.clear();
+        app.view.inbox = board::inbox::queue(&app.view.sessions, &[], &Default::default(), 0);
+        assert_eq!(next_redraw_deadline(&app, now), Some(now + WAITED_INTERVAL));
 
         // On Triage with issues, no spinner -> 60s waited() cadence.
         app.tab = Tab::Triage;

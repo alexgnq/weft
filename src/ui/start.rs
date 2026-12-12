@@ -39,9 +39,15 @@ fn agent(f: &mut Frame, has_graphics: bool, form: &Form, i: usize, family: &str,
     let active = i == form.at;
     let bg = if active { BG_SELECTED } else { BG_SURFACE };
     let color = if i == F_IMPL { ACCENT } else { PURPLE };
-    let mut header = vec![Span::styled(format!("     {}  ", item.label), Style::new().fg(color).bold()), dim(family)];
+    let label = format!("     {}  ", item.label);
+    let mode = if form.reviewer_touched { "manual" } else { "auto" };
+    let compact = i == F_REVIEW && label.width() + family.width() + 5 + mode.width() > r.width as usize;
+    let mut header = vec![Span::styled(label, Style::new().fg(color).bold())];
+    if !compact {
+        header.push(dim(family));
+    }
     if i == F_REVIEW {
-        header.push(soft(if form.reviewer_touched { "  ·  manual" } else { "  ·  auto" }));
+        header.push(soft(if compact { mode.to_string() } else { format!("  ·  {mode}") }));
     }
     let value = trunc(&item.text, r.width.saturating_sub(8) as usize);
     let choose = active && !item.choices.is_empty();
@@ -68,7 +74,6 @@ pub(super) fn draw(
     form: &Form,
     settings: &crate::settings::Settings,
     graphics: &mut Option<graphics::Graphics>,
-    error: Option<&str>,
     area: Rect,
 ) {
     let value = |i: usize| form.fields[i].text.trim();
@@ -110,6 +115,12 @@ pub(super) fn draw(
         head,
     );
     f.render_widget(field(form, F_TITLE, "What should change?", w), name);
+    let error = |field, width| form.error.as_ref().filter(|(i, _)| *i == field).map(|(_, message)| {
+        Line::styled(trunc(&format!("  {message}"), width), Style::new().fg(RED).bold())
+    });
+    if let Some(line) = error(F_TITLE, w as usize) {
+        f.render_widget(line, Rect::new(name.x, name.y + 1, w, 1));
+    }
     let left = if w >= 88 { (w / 2).max(56) } else { w };
     let [dest, _, context] = Layout::horizontal([
         Constraint::Length(left),
@@ -118,7 +129,8 @@ pub(super) fn draw(
     ])
     .areas(origin);
     let auto = (settings.auto_review && settings.max_rounds > 0).then_some(settings.max_rounds);
-    let preview = dest.height >= 10 && dest.width >= 32;
+    let repo_error = error(F_REPO, dest.width as usize);
+    let preview = dest.height >= 10 + u16::from(repo_error.is_some()) && dest.width >= 34;
     let [fields, future] = Layout::vertical([
         Constraint::Min(4),
         Constraint::Length(if !preview {
@@ -134,10 +146,13 @@ pub(super) fn draw(
     for (i, hint) in
         [(F_REPO, "owner/name"), (F_BRANCH, branch.as_str()), (F_SOURCE, "Issue link or ticket key (optional)")]
     {
-        if fields.height >= 7 {
+        if fields.height >= 7 && !(i == F_BRANCH && repo_error.is_some()) {
             lines.push(Line::raw(""));
         }
         lines.push(field(form, i, hint, dest.width));
+        if i == F_REPO && let Some(line) = repo_error.clone() {
+            lines.push(line);
+        }
     }
     f.render_widget(Paragraph::new(lines), fields);
     if preview {
@@ -207,26 +222,27 @@ pub(super) fn draw(
     } else if form.reviewer_touched {
         ("You chose a reviewer from a different model family.", DIM)
     } else {
-        ("Auto-picked a different model family for an independent review.", PURPLE)
+        ("Auto-picked a different model family for review.", PURPLE)
     };
     f.render_widget(Line::styled(why, Style::new().fg(color)).centered(), rationale);
     let review = if let Some(limit) = auto {
-        format!("Review starts automatically. Pass limit: {limit}.")
+        format!("Automatic review. Pass limit: {limit}.")
     } else {
         "Press r to start a review.".into()
     };
     let mut steps = vec![
         kv("  Brief", vec![soft("Opens in your editor. No agent starts yet.")]),
-        kv("  Confirm", vec![soft("Create the worktree and start the builder in a new window.")]),
+        kv("  Confirm", vec![soft("New worktree. Builder starts in a new window.")]),
         kv("  On PR", vec![soft(review)]),
     ];
-    if let Some(message) = error {
-        steps.push(Line::from(Span::styled(format!("  {message}"), Style::new().fg(RED).bold())));
+    if form.saving {
+        steps.push(Line::from(soft("  Writing the brief…")));
     }
     f.render_widget(Paragraph::new(steps), next);
     let action = if form.fields[form.at].choices.is_empty() { ("ctrl-u", "clear") } else { ("← →", "choose") };
+    let edit = if w < 61 { "edit" } else { "edit brief" };
     f.render_widget(
-        modal_footer(&[("ctrl-s", "edit brief"), ("tab", "next"), action, ("esc", "cancel")], w as usize),
+        modal_footer(&[("ctrl-s", edit), ("tab", "next"), action, ("esc", "cancel")], w as usize),
         foot,
     );
 }

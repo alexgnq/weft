@@ -309,9 +309,11 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     };
     let shots: Vec<(&str, u16, u16, Vec<crossterm::event::KeyCode>)> = vec![
         ("missions", 150, 40, vec![]),
-        ("inbox", 140, 40, vec![Char('i')]),
-        ("inbox-narrow", 100, 30, vec![Char('i')]),
-        ("inbox-empty", 100, 30, vec![Char('i')]),
+        ("mixed", 150, 40, vec![Char('i'), Down]),
+        ("help-small", 72, 24, vec![Char('?'), End]),
+        ("repo-error", 64, 24, vec![]),
+        ("draft-saved", 72, 24, vec![Esc]),
+        ("agent-prs", 140, 40, vec![Char('2'), Down, Down, Down, Down]),
         ("verdicts", 150, 40, vec![Char('f')]),
         ("agents", 140, 40, vec![Char('2')]),
         ("question", 150, 40, vec![]),
@@ -336,12 +338,26 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         if name == "narrow" || name == "compact" {
             app.graphics = None;
         }
-        if name == "inbox-empty" {
-            app.view.missions.retain(|m| !m.needs_you());
-            for s in &mut app.view.sessions {
-                s.groups.retain(|g| g.agent.as_ref().is_some_and(|a| a.status.as_deref() == Some("working")));
-            }
-            app.view.inbox = crate::board::inbox::queue(&app.view.sessions, &app.view.missions, &Default::default(), now_ms());
+        if name == "mixed" {
+            let seen = crate::board::inbox::waits(&app.view.inbox, &Default::default(), |_| false);
+            app.view.missions.retain(|m| !matches!(m.m.id.as_str(), "export-rounding" | "sso-timeout"));
+            app.view.inbox = crate::board::inbox::queue(&app.view.sessions, &app.view.missions, &seen, now_ms());
+        } else if name == "draft-saved" {
+            app.edited_brief("dark-mode-charts");
+        } else if name == "agent-prs" {
+            let groups = &mut app.view.sessions[0].groups;
+            let card = groups[1].cards[0].clone();
+            groups[0].cards = (1..=9).map(|i| {
+                let mut c = card.clone();
+                c.pr.number = 500 + i;
+                c.pr.url = format!("https://github.com/acme/billing-api/pull/{}", c.pr.number);
+                c.pr.title = format!("Invoice export: case {i}");
+                c
+            }).collect();
+        } else if name == "repo-error" {
+            app.on_key(crossterm::event::KeyEvent::from(Char('3')));
+            app.on_key(crossterm::event::KeyEvent::from(Enter));
+            app.on_msg(crate::engine::UiMsg::DraftError("No clone of acme/billing-api in ~/code".into()));
         } else if name == "question" {
             app.on_key(crossterm::event::KeyEvent::from(Char('2')));
             app.on_msg(crate::engine::UiMsg::Question {
