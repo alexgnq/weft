@@ -1,0 +1,164 @@
+//! Mission control for coding agents in Rex: dispatch changes to agents, watch them build, review
+//! across model families, give verdicts, and ship. See README.md and RECIPE.md.
+
+mod app;
+mod board;
+mod engine;
+mod github;
+mod mission;
+mod rex;
+mod rounds;
+mod settings;
+mod ui;
+mod urls;
+
+use anyhow::Result;
+use app::{App, Outside};
+use crossterm::event::{Event, EventStream, KeyEventKind};
+use engine::{Cmd, Core};
+use futures::StreamExt;
+use std::io::Write;
+use std::time::Duration;
+
+const USAGE: &str = "rexo: mission control for coding agents in Rex
+
+Usage:
+  rexo            open mission control (best in a Rex pane)
+  rexo --version  print the version
+
+Settings: ~/.config/rex/orchestrator/settings.json (see README.md).";
+
+fn b64(s: &str) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in s.as_bytes().chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Tells Rex what mission control is waiting for (OSC 7501), so its sidebar shows it.
+fn report(needs: usize) {
+    let rec = if needs > 0 {
+        format!("state=blocked:app=rex-orchestrator:msg={}", b64(&format!("{needs} need{} you", if needs == 1 { "s" } else { "" })))
+    } else {
+        "state=idle:app=rex-orchestrator".to_string()
+    };
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\x1b]7501;{rec}\x1b\\");
+    let _ = out.flush();
+}
+
+/// Runs the editor on `path` outside the TUI.
+fn edit(editor: &str, path: &str) -> Result<()> {
+    ratatui::restore();
+    std::process::Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(path).status()?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("rexo {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(_) => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        None => {}
+    }
+    let dir = settings::dir();
+    let (settings, problem) = settings::Settings::load(&dir);
+    let gh = match &settings.github_user {
+        Some(u) => match github::Gh::token_for(u).await {
+            Ok(t) => github::Gh { token: Some(t) },
+            Err(e) => {
+                eprintln!("{e}");
+                github::Gh::default()
+            }
+        },
+        None => github::Gh::default(),
+    };
+    let editor = settings.editor();
+    let (tx, mut view, mut msgs) = Core::start(settings, dir, gh);
+    let mut app = App::new(tx.clone());
+    if let Some(p) = problem {
+        app.toast(p, true);
+    }
+    let mut terminal = ratatui::init();
+    let mut events = EventStream::new();
+    let mut frame = tokio::time::interval(Duration::from_millis(120));
+    let mut reported: Option<usize> = None;
+    let result: Result<()> = async {
+        loop {
+            terminal.draw(|f| ui::draw(f, &mut app))?;
+            if reported != Some(app.view.needs) {
+                reported = Some(app.view.needs);
+                report(app.view.needs);
+            }
+            tokio::select! {
+                Some(ev) = events.next() => if let Event::Key(k) = ev? {
+                    if k.kind != KeyEventKind::Release {
+                        app.on_key(k);
+                    }
+                },
+                Ok(()) = view.changed() => { app.view = view.borrow_and_update().clone(); }
+                Some(m) = msgs.recv() => app.on_msg(m),
+                _ = frame.tick() => {}
+            }
+            if let Some(o) = app.outside.take() {
+                if view.has_changed().unwrap_or(false) {
+                    app.view = view.borrow_and_update().clone();
+                }
+                // The editor runs in this terminal; the event reader pauses meanwhile.
+                drop(events);
+                match o {
+                    Outside::Brief { id, path } => {
+                        edit(&editor, &path)?;
+                        app.edited_brief(&id);
+                    }
+                    Outside::Message { block, text } => {
+                        let path = std::env::temp_dir().join(format!("rexo-message-{}.md", std::process::id()));
+                        std::fs::write(&path, &text)?;
+                        edit(&editor, &path.to_string_lossy())?;
+                        let edited = std::fs::read_to_string(&path).unwrap_or_default();
+                        let _ = std::fs::remove_file(&path);
+                        if edited.trim().is_empty() {
+                            app.toast("Nothing to send", true);
+                        } else {
+                            let _ = tx.send(Cmd::Say { block, text: edited });
+                        }
+                    }
+                }
+                terminal = ratatui::init();
+                terminal.clear()?;
+                events = EventStream::new();
+                reported = None;
+            }
+            if app.quit {
+                return Ok(());
+            }
+        }
+    }
+    .await;
+    ratatui::restore();
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\x1b]7501;state=clear:app=rex-orchestrator\x1b\\");
+    let _ = out.flush();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64() {
+        assert_eq!(super::b64("2 need you"), "MiBuZWVkIHlvdQ==");
+        assert_eq!(super::b64("abc"), "YWJj");
+    }
+}

@@ -1,67 +1,123 @@
-# Orchestrator for Rex
+# Mission control for Rex
 
-A board for running several coding agents at once in [Rex](https://www.superlogical.com/rex/).
-It shows every agent in your sessions and, under each, the pull requests it created, from opened to
-merged: Needs you, In review, Ready, Merged. Answer an agent's question or send it a CI failure or
-its review threads from the command palette.
+A terminal app for running coding agents in [Rex](https://www.superlogical.com/rex/). A **mission**
+is one change, from an issue to a merged PR. Mission control writes the brief and makes a worktree.
+It starts an implementer agent, finds its PR, and has an agent from another model family review it.
+You keep or drop each finding, and it sends the round back. It's ready when CI is green and every
+finding has your verdict.
 
 ```
- Board  2 need you                    all sessions
- ─────────────────────────────────────────────────
- billing                                5 open PRs
- ● Fix the billing export        1 open  asks · 6m
-   Allow edit to src/export/api.ts?
-   │ ✗ billing-api #467 CI failed · Needs approval
-   │   Fix export rounding for invoices in other …
- ⠴ Usage alerts                        3 open  12m
-   │ ✓ billing-api #470                   Approved
-   │   Add usage alerts
-   │ ● billing-api #471        2 threads · Changes
-   │   Alert thresholds per plan
+ ◆ Mission control   1 Missions 3   2 Agents 5   3 Triage 12              2 need you  ● Rex
+──────────────────────────────────────────────────────────────────────────────────────────────
+╭ Missions ─────────────────────────────────╮╭ Mission ─────────────────────────────────────────╮
+│  NEEDS YOU · 1                            ││ Retry webhook deliveries               Verdicts  │
+│ ▌ Retry webhook deliveries     Verdicts   ││ acme/billing-api · 467-retry-webhooks · round 1  │
+│   ○ ✓ acme/billing-api #467 ✓ r1          ││ ▶ 1 finding needs a verdict                      │
+│                                           ││ PR          #467 ✓ success  ✎ 2 open threads     │
+│  IN FLIGHT · 2                            ││ Implementer ○ claude:opus  idle                  │
+│   Usage alerts per plan        Building   ││ Reviewer    ✓ codex:gpt-6.2-sol  done            │
+│   ⠴ acme/billing-api                      ││ FINDINGS · 2                                     │
+│   Export rounding               Review    ││  ? ---- src/retry.rs:42  @octo-reviewer          │
+│   ✓ ⠴ acme/billing-api #470 ● r2          ││     major: the backoff never caps, so a dead…    │
+│                                           ││  ✗ drop src/lib.rs:42  @octo-reviewer            │
+│                                           ││     reason: the name matches the public API      │
+╰───────────────────────────────────────────╯╰──────────────────────────────────────────────────╯
+ f verdicts  s send round  r review  g go  a answer  o PR  x close out  ? help
 ```
+
+- **Missions** move through Draft, Building, Review, Verdicts, Fixing and Ready to Merged. What
+  needs you comes first.
+- **Agents**: every coding agent in every Rex session, with the PRs it made (Needs you, In review,
+  Ready, Merged). Answer an agent's question from here, say something to it, or send it a CI
+  failure or its PR's review threads.
+- **Triage**: GitHub issues from your searches. Press Enter on one to start a mission from it.
+
+It reacts to Rex's event stream, so an agent that asks something shows up at once. Mission control
+reports its own status to Rex too, so the sidebar says when it needs you.
 
 ## Needs
 
-Rex, Node 22 or later, and the GitHub CLI signed in (`gh auth login`). Agents that report their
-status to Rex (Claude Code, Codex and others do) show as working, asking or done.
+- Rex.
+- The GitHub CLI, signed in (`gh auth login`).
+- Rust, to build it (`brew install rustup && rustup default stable`).
+- The coding agents you want to dispatch: Claude Code, Codex and Copilot CLI are set up out of the
+  box. They report their status to Rex themselves.
 
 ## Install
 
 ```sh
 git clone <this repo> ~/code/rex-orchestrator
+cd ~/code/rex-orchestrator && cargo build --release
 ln -s ~/code/rex-orchestrator/lua/orchestrator.lua ~/.config/rex/orchestrator.lua
 ```
 
-Add to `~/.config/rex/init.lua`:
+Add to `~/.config/rex/init.lua`, then run `rex config reload`:
 
 ```lua
-require("orchestrator").setup{
-  root = "~/code/rex-orchestrator",
-  -- node = "/abs/path/to/node",  -- if Rex can't find Node 22+ by itself
-  -- keys = false,                -- or a table to change the default keys
-}
+require("orchestrator").setup{ root = "~/code/rex-orchestrator" }
 ```
 
-Then `rex config check` and `rex config reload`.
+**⌘⇧O** opens mission control beside the focused pane, or goes to it when it's open. You can
+also run `target/release/rexo` in any Rex pane.
 
 ## Use
 
-| Palette | Key | Does |
-| --- | --- | --- |
-| Orchestrator: Open Board | `cmd+shift+o` | Opens the board beside the focused pane |
-| Orchestrator: Pull Requests… | `alt+cmd+k` | Every PR: open it, go to its agent, send CI failure or threads, hide |
-| Orchestrator: Answer Agent… | `cmd+shift+k` | The first agent that asks: its question and choices |
-| Orchestrator: Send CI Failure… | | The failing checks and log excerpts, to the agent you pick |
-| Orchestrator: Send Review Threads… | | Every unresolved thread, to the agent you pick |
+| Where | Keys |
+|---|---|
+| Everywhere | `1` `2` `3` or Tab switch views · `n` new mission · `R` refresh · `?` keys · `q` quit |
+| Missions | `d` dispatch a draft · `e` edit its brief · `f` verdicts (`y` fix, `n` drop with a reason) · `s` send the round · `r` review now · `g`/`G` go to the implementer/reviewer · `a` answer · `c` send CI failure · `o` open the PR · `x` close out |
+| Agents | Enter go to · `a` answer · `s` say · `c` send CI failure · `t` send review threads · `o` open the PR |
+| Triage | Enter start a mission · `o` open the issue |
 
-In the board: `↑↓` move, `Enter` opens the PR or goes to the agent, `a` answer, `c` CI failure,
-`t` threads, `x` hide, `K` kanban, `s` this session or all, `r` refresh, `q` quit. PRs that need you
-or are ready to merge also show in Rex's Activity sidebar.
+**A mission, step by step:**
 
-Optional settings in `~/.config/rex/orchestrator/settings.json`: `{ "githubUser": "<login>" }`
-picks which `gh` account to use.
+1. Press `n`, or Enter on an issue in Triage. Fill in the title and repo, and pick the implementer
+   and reviewer. The reviewer defaults to another model family than the implementer.
+2. The brief opens in your editor (`$VISUAL`, `$EDITOR` or `editor` in settings). Fill in Why,
+   Work and Done when, save, and confirm.
+3. A worktree on a new branch from `origin/<default branch>` opens in a new window of this session,
+   with the implementer reading the brief. When it opens its PR (or prints `READY <url>`), the
+   reviewer starts in a split below it.
+4. Press `f` and keep (`y`) or drop (`n`, with a reason) each finding, then `s` to send the round.
+   The implementer fixes what you kept, replies on the dropped threads, and pushes. The reviewer
+   reviews again, for up to four rounds before it asks you.
+5. **Ready** means CI is green, the reviewer has reviewed the latest commit, and every thread is
+   resolved. Merging stays yours. `x` closes the panes, removes the worktree, and deletes the
+   branch once it's merged.
 
-## How it decides
+## Settings
 
-See [RECIPE.md](RECIPE.md): which PRs belong to a session, which agent a PR goes under, and when a
-PR moves column.
+`~/.config/rex/orchestrator/settings.json`. Every key is optional:
+
+```json
+{
+  "githubUser": "octo",
+  "codeDirs": ["~/code"],
+  "repos": { "acme/billing-api": "~/src/billing-api" },
+  "worktrees": "~/.worktrees",
+  "implementer": "claude:opus",
+  "reviewer": "codex:gpt-6.2-sol",
+  "autoReview": true,
+  "maxRounds": 4,
+  "triage": ["is:open is:issue assignee:@me archived:false sort:updated-desc"],
+  "editor": "code --wait",
+  "agents": [
+    { "id": "claude", "label": "Claude Code", "models": ["opus", "sonnet"],
+      "command": ["claude", "--model", "{model}", "{prompt}"] }
+  ]
+}
+```
+
+- **Clones** are found as `<code dir>/<repo name>` with a matching `origin`, or listed under
+  `repos`.
+- **The rules** every brief ends with are in `briefs/_rules.md` beside the settings. Edit them
+  once, and every new brief uses them.
+- **Agents**: each one is a command, with `{model}` and `{prompt}` filled in. `agents` replaces the
+  built-in list (Claude Code, Codex, Copilot CLI).
+
+Mission control keeps missions in `missions.json` and what it learned about agents' PRs in
+`board.json`. Both live in the same folder.
+
+## License
+
+MIT

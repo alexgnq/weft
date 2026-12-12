@@ -1,169 +1,196 @@
-# Orchestrator for Rex
+# Mission control for Rex: the spec
 
-A board for running several coding agents at once in [Rex](https://www.superlogical.com/rex/docs/).
-Each Rex session is one piece of work. The board shows every agent in it and, under each agent, the
-pull requests it created, in any repo, from opened to merged. PRs move between Needs you, In
-review, Ready and Merged by themselves, worked out from GitHub and the agents' own status.
+What mission control shows and every rule it follows. Keep it true with each change.
 
-Ported from the Herdr orchestrator board. Rex has no panel or webview API, so the port leans on what
-Rex does have:
-
-| Herdr | Rex |
-| --- | --- |
-| Side board block in the layout | **Board pane**: a terminal running `board/board.js`, a live text view with keys and clickable links |
-| Kanban view (`cmd-k`) | The board pane's `K` key toggles list and kanban |
-| Dialogs (Answer, Send CI failure, Send threads) | **Palette prompts**: Lua actions with `rex.ui.pick` / `rex.ui.input` |
-| `notify`, Dock badge | **Program status (OSC 7501)** from the board pane, app `rex-orchestrator`: a PR in Needs you is a `blocked` record (no `kind`: none fits a CI failure), a Ready PR a `done` record, id `pr/<owner>/<repo>/<n>`, under a root `idle` record whose msg counts them ("1 PR needs you · 1 ready to merge"). Only changes are written; the board clears all its records on start and on exit. They show in Rex's Activity sidebar and notifications |
-| `agents()` status and `since` | Rex's own program status records (`claude-code`, `codex`, …: `working`, `blocked`, `done`, `idle`, `error`, `msg`, `updated_at`) |
-| `terminalRows` / `hc read` | `rex capture` (whole scrollback, unwrapped) |
-| `hc send`, `hc keys` | a `paste` event (`block.event`: bracketed when the agent asks, so newlines don't submit), and `rex send-key` once per key, 50 ms apart |
-| Herdr space | Rex session |
+Mission control is one Rust program (`rexo`) running in a Rex pane. It replaced a Node board and
+palette actions: Rex has no panel API, and a palette can't show live state or hold a dialog open,
+so a full-screen terminal app does both.
 
 ## Parts
 
-- `board/urls.js`, `board/model.js`, `board/github.js`, `board/rounds.js`: pure, unchanged from Herdr
-  except where Rex needs it; tested in `tests/`.
-- `board/rex.js`: the only module that talks to Rex, through the `rex` CLI. Finds the binary
-  (`REX_BIN`, else `rex` on `PATH`, else
-  `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`).
-  One `rex do - --json` call per tick (`--autostart=false`, so the board never starts a server)
-  attaches to each session (`rex.session.attach`: without it a script can't see the blocks) and
-  returns every session, block, process, title and status record as JSON. A block is local when
-  its `host_id` is `server.status.host_id`; remote blocks are shown, never read or branch-checked.
-- `board/engine.js`: state, reading terminals, GitHub polling; produces the **snapshot**.
-- `board/view.js`: pure renderer, snapshot → lines of text with ANSI colours and OSC 8 links.
-- `board/board.js`: the board pane program (tick loop, keys, OSC 7501 records).
-- `board/cli.js`: one-shot commands for the Lua actions and the board's keys.
-- `lua/orchestrator.lua`: palette actions and key bindings, loaded from the person's `init.lua`
-  with `require("orchestrator").setup{ ... }`.
+| File | What it does |
+|---|---|
+| `src/rex.rs` | The only Rex caller, through the `rex` CLI: the event stream, one `rex do` script for the whole world, `rex api call` for the rest |
+| `src/github.rs` | The only GitHub caller, through `gh api` |
+| `src/engine.rs` | The core: one task owns all state, reads Rex and GitHub, moves missions, publishes a `View` |
+| `src/mission.rs` | Missions: stages, the ready gate, briefs (pure) |
+| `src/board.rs` | Agents and their PRs: owners, columns (pure) |
+| `src/urls.rs`, `src/rounds.rs` | PR links in terminal text; messages for agents; reading an agent's choices (pure) |
+| `src/settings.rs` | settings.json, agent profiles, model families (pure) |
+| `src/app.rs`, `src/ui.rs` | Keys and drawing |
+| `lua/orchestrator.lua` | The one palette action, Mission Control (⌘⇧O): open or go to the pane labelled `mission control` |
 
 ## Files
 
-All in `~/.config/rex/orchestrator/` (created on first run):
+All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
 
-- `state.json`: owned by the engine (only the board process writes it): found PRs per session
-  (`seen`, `creator`, `branch`), merged and closed PRs, rejected references, git remotes per
-  folder, agents' last names, read bookmarks, folds, counters.
-- `hidden.json`: `{ "<short session id>": ["<pr url>", ...] }`. Written by `cli.js hide|unhide`, re-read by
-  the engine each tick.
-- `snapshot.json`: written by the engine after each tick that changed something. Read by
-  `cli.js snapshot` and the Lua actions.
-- `settings.json`, optional: `{ "githubUser": "<login>" }` picks which `gh` account's token to use.
+- `settings.json`: optional, see README.
+- `missions.json`: every mission.
+- `board.json`: PRs each session's terminals produced (`found`, with who named it when and who ran
+  `gh pr create`), merged and closed PRs (final), rejected references (a week), each folder's
+  `origin`, ended agents' names, and the signature each terminal was last read at.
+- `briefs/<mission>.md`, `briefs/<mission>-review.md`, `briefs/_rules.md`.
 
-## Snapshot (the contract between engine, view, cli and Lua)
+## Views
 
-```json
-{
-  "at": 1765400000000,
-  "needs": 1, "asks": 1, "scope": "all", "error": null,
-  "stats": { "since": 1765390000000, "processes": 7, "requests": 1, "reads": 6 },
-  "sessions": [
-    {
-      "id": "a1b2c3", "sessionId": "session:01a2…a1b2c3", "label": "billing",
-      "local": true, "folded": false,
-      "notes": { "doneEarlier": 2, "hidden": 1 },
-      "groups": [
-        {
-          "key": "block:01a2…", "block": "block:01a2…", "name": "Fix the billing export",
-          "app": "claude-code", "state": "blocked", "msg": "Allow edit to api.ts?",
-          "since": 1765399000000, "ended": false, "cwd": "/src/billing-api", "branch": "fix/export",
-          "prs": [
-            {
-              "url": "https://github.com/acme/billing-api/pull/467", "repo": "billing-api",
-              "owner": "acme", "number": 467, "title": "Fix export rounding", "branch": "fix/export",
-              "column": "needs", "reason": "CI failed", "checks": "FAILURE", "threads": 0,
-              "review": "REVIEW_REQUIRED", "draft": false, "state": "OPEN",
-              "createdAt": "2026-12-01T10:00:00Z", "mergedAt": null, "closedAt": null,
-              "fixer": { "block": "block:01a2…", "app": "codex", "state": "working" }
-            }
-          ]
-        }
-      ]
-    }
-  ]
-}
-```
+- **Missions**: sections Needs you, In flight, Done (closed out). Each row shows the stage, the
+  agents' states (spinner working, ◆ asking, ✓ done, ○ idle), the repo, the PR with its CI, the
+  round, and what it needs. The detail shows the PR, both agents and their messages, the worktree,
+  the brief, the open findings with their verdicts, and the log.
+- **Agents**: per session (this one first), each agent and the PRs it created, with a column each.
+  Agents that ask come first, the one that has waited longest first.
+- **Triage**: issues from settings' `triage` searches, loaded when the view first opens and with `R`.
 
-- `state` is the agent's program status: `working`, `blocked`, `done`, `idle`, `error`, or `ended`
-  when its block or program is gone. A group with `key: "other"` and `block: null` is "Other PRs".
-- `needs` counts PRs in Needs you, `asks` agents that are `blocked`. `error` names a GitHub or
-  token problem. `id` is the short session id (the last 6 hex of its UUID), `sessionId` the full one.
-- A plain shell that created a PR is a group with state `idle`. The board pane's own block
-  (`REX_BLOCK`) is never a group.
-- `column` is `needs`, `review`, `ready` or `done` (`model.js` `columnOf`).
-- `self` is the short id of the session holding the board's block (`REX_BLOCK`), else `REX_SESSION`'s.
-  `local: false` means the session has blocks on another machine: their PRs aren't looked up.
-- Sessions are ordered with the board's own session first; groups that ask come first, the one
-  that waited longest first (`byWaiting`).
+The layout is two panes from 100 columns. Below that it shows one: the list, or with Enter the
+detail.
 
-## cli.js
+## Missions
 
-Each command prints JSON on stdout and exits 0, or prints `{ "error": "..." }` and exits 1.
+A mission has: title, source (issue link or ticket key), repo, clone, worktree, branch, base,
+brief, the Rex session its window is in, implementer and reviewer (`profile:model` and their
+block), PR, round, the head last reviewed, verdicts by thread id, who it's waiting on, a log.
 
-| Command | Does |
-| --- | --- |
-| `snapshot` | The latest `snapshot.json` (computes one if none is under a minute old). |
-| `question <block>` | `{ block, session, name, app, msg, screen, options: [{ n, label, selected }] }`: the agent's screen end and numbered choices (`rounds.js`). |
-| `answer <block> <n>` | Sends the keys that pick choice `n` (`optionKeys`). |
-| `say <block> <text>` | Pastes text and presses Enter. |
-| `ci <url>` | `{ text, to: [{ block, name, app, owner? }] }`: the CI failure message and who could get it, the PR's group first; `owner: true` only on the PR's own agent while it runs. |
-| `threads <url>` | The same for unresolved review threads. |
-| `send <block> <file> [--force]` | Pastes the file's text and presses Enter. Refuses an agent that is `blocked` (it would answer its dialog) unless `--force`. |
-| `hide <session> <url>`, `unhide <session>` | Edits `hidden.json`. |
-| `focus <block>` | Shows that block: `session.focus_block`, then `session.select` on the person's Rex app. |
+**Stage**, from `mission::status`, first match wins:
 
-## Board pane keys
+1. Closed out: **Closed**.
+2. Not dispatched: **Draft**, needs "Dispatch it".
+3. No PR: **Building**. It needs you when the implementer asks, or when its pane is gone.
+4. PR merged: **Merged** ("Close it out"). PR closed: **Closed** ("close it out").
+5. The implementer asks: **Fixing**. The reviewer asks: **Review**.
+6. The reviewer works, or mission control prompted it and it hasn't worked and stopped since:
+   **Review**.
+7. The implementer works, or was prompted and hasn't finished: **Building** before the first
+   review, **Fixing** after.
+8. Open threads without a verdict: **Verdicts** ("N findings need a verdict").
+9. Verdicts not sent: **Verdicts** ("Send the round").
+10. Threads still open after their round: **Fixing**.
+11. CI failed: **Fixing** ("CI failed").
+12. The PR head isn't the one last reviewed. Past `maxRounds`, it needs you ("N rounds done:
+    review again?"). With `autoReview` on, mission control starts the next round itself. Otherwise
+    it needs you ("Start the review").
+13. CI still running: **Review**.
+14. Otherwise **Ready** ("Ready to merge").
 
-`↑/↓` or `j/k` move between agents and PRs (`g`/`G`, Home/End, PgUp/PgDn jump), `Enter` opens
-the PR or goes to the agent, `a` answers (the selected agent, else the first that asks), `c` Send CI
-failure, `t` Send threads, `x` hides a PR, `u` shows the session's hidden PRs again, `K` list /
-kanban, `s` this session / all sessions (both views), `r` refresh, `q` quit. PR names and titles are
-links (Cmd-click). `--demo` shows a made-up board without Rex or GitHub; `--once --width N` prints
-one frame. `a`, `c` and `t` run
-the matching palette action with `rex do`, so the prompt opens in the Rex app.
+"Prompted and hasn't finished" (`waiting_on`): set when a prompt goes out, cleared once that agent
+has been seen `working` and then `idle`, `done` or `error`. Then its PR threads are read again
+before the stage moves on. Codex sits idle for up to a minute before it starts, so idle alone means
+nothing.
 
-## Palette actions (Lua)
+**New mission**: title and repo (`owner/name`) are needed. The branch is `<issue number>-<slug>`,
+`<ticket key>-<slug>`, or `<slug>`. The worktree is `<worktrees>/<repo name>/<branch>`. The clone is
+from `repos`, else `<code dir>/<name>` whose `origin` is the repo. The base is `origin/HEAD`, else
+`main`. The brief has Why (the issue body), Work, Done when and the rules (`briefs/_rules.md`,
+written with defaults the first time). Then it opens in the editor, and dispatching it is confirmed.
 
-| Action | Title | Default key |
-| --- | --- | --- |
-| `orchestrator_board` | Orchestrator: Open Board | `cmd+shift+o` |
-| `orchestrator_prs` | Orchestrator: Pull Requests… | `alt+cmd+k` (`cmd+k` is Rex's Change Session) |
-| `orchestrator_answer` | Orchestrator: Answer Agent… | `cmd+shift+k` |
-| `orchestrator_ci` | Orchestrator: Send CI Failure… | |
-| `orchestrator_threads` | Orchestrator: Send Review Threads… | |
+**Dispatch**: refuses an existing worktree path; `git fetch origin <base>`, `git worktree add -b
+<branch> <path> origin/<base>`, then `rex run` in a new window of the session, labelled with the
+mission id: the implementer with `Read and follow <brief>`.
 
-## Rules kept from Herdr
+**The PR**: the implementer's `READY <url>` (read when its status changes), else GitHub's newest PR
+on the branch.
 
-Everything under "How it behaves" in the Herdr RECIPE still holds unless the table above replaces
-it: columns, which PRs belong to a session, which agent a PR goes under, read costs, GitHub
-polling (one GraphQL request, 30 s while CI runs or an agent works, 5 min otherwise, never with
-nothing open), the token from `gh auth token` held in memory only, and sending text or keys to an
-agent only after the person picks something.
+**Review**: the reviewer's brief (`-review.md`) says leave the code alone, post one review with
+inline comments per actionable finding, severity first, no signature, end with `REVIEWED <url>`.
+The first round starts the reviewer in a split below the implementer (a new window when that pane
+is gone). Later rounds prompt the same reviewer to review the changes since the last reviewed
+commit. Each round records the head it reviews. If starting fails, the round is undone.
+
+**Verdicts**: findings are the PR's unresolved review threads, whoever wrote them. Each gets Keep
+(fix it, optional note) or Drop (with a reason). Sending a round needs a verdict on every open
+finding; it sends the ones not sent yet, as one message (`rounds::round_message`). Fix these, and
+for the dropped ones, reply with the reason and resolve. Then rerun checks, push, reply on fixed
+threads with the commit, resolve, and end with READY. It refuses while the implementer asks
+something. A round sent before any review mission control started counts as round 1.
+
+**Close out** (confirmed): closes both panes, then `git worktree remove` (never forced, so a dirty
+worktree stays and says so). Then `git branch -D` when the PR merged, else `-d`, which keeps
+unmerged work.
+
+## Agents and their PRs
+
+Kept from the Herdr board:
+
+- A session's PRs are the ones its terminals printed or named (full links, `owner/repo#n`, and
+  `repo#n` for the owners of the session's remotes), and those on its agents' branches. GitHub
+  confirms each one; references that aren't PRs are dropped for a week.
+- A PR goes under the agent that created it: the terminal where `gh pr create` printed it, else
+  the one agent alone in its worktree on the PR's branch, else the first terminal to name it. Else
+  it goes under "Other PRs". An ended agent keeps its PRs under its last name.
+- Columns: **Needs you** (CI failed, not a draft, nobody working on its branch), **In review**
+  (draft, CI running, open threads, changes requested or approval required, or an agent working on
+  its branch), **Ready**, **Merged** (merged or closed; older than a day folds into a count).
+- An agent is a block with a status record naming an app other than `rex-orchestrator`, or a
+  known agent in the foreground. Records left by a program that exited don't count. The record
+  that matters most is one that asks, then one that failed, then one that works.
+- Mission control's own pane is never an agent and never gets text.
+
+**Messages** (`rounds.rs`), all at most 16,000 characters:
+- **CI failure**: each failed check with its link and the failing step of up to three job logs,
+  without timestamps or escape sequences.
+- **Review threads**: each unresolved thread with its place, comments and link.
+
+Before sending, mission control shows the message and who gets it. It goes first to the mission's
+implementer, else to the PR's own agent while it runs, else to "Nobody yet", which can't be sent
+to. The session's other agents follow. `e` edits the message in the editor first.
+
+**Answer** reads the last numbered choices on the agent's screen (exactly one selected, numbers in
+sequence), and presses up or down and Enter. It reads the screen again just before, so a stale
+choice isn't picked.
+
+## Rex
+
+- **Events**: one `rex events --all --json`, restarted 3 s after it ends. Block created or closed,
+  windows, labels, status changes, process, title and folder changes all mark the world stale.
+  Reading follows 250 ms later, plus every 20 s as a fallback. Client connects (mission control's
+  own calls make them) are ignored.
+- **The world**: one `rex do` Lua script lists sessions, attaches to each, and reads each
+  terminal's process, title and status records.
+- **Reading a terminal**: `rex capture --unwrap --trim`, 4,000 lines the first time and 400 after.
+  A terminal is read only when its status signature changes and it isn't working.
+- **Writing**: a paste is `block.event` (bracketed when the program asks for it), then Enter
+  80 ms later. Keys are `rex send-key`, one per process, 50 ms apart. Going to an agent is
+  `session.focus_block`, plus `client.perform session.select` for each app client. Panes are
+  `rex run` (new window) and `rex split`, with `--interactive` so agents find their login PATH.
+- Every call passes `--autostart=false`. `rex api call` attaches to the session in its arguments
+  itself.
+- Mission control reports `blocked` ("N need you") or `idle` as app `rex-orchestrator` (OSC 7501),
+  and `clear` when it quits.
+
+## GitHub
+
+- Everything goes through `gh`: `gh api graphql --input -` with values as variables, and `gh api
+  --allow-escape-sequences` for job logs. The token stays with gh. With `githubUser` set, that
+  account's token is passed to gh alone, as `GH_TOKEN`.
+- One GraphQL request (40 aliases per batch) covers every followed PR, every agent's branch, and
+  every mission branch without a PR yet. It runs every 30 s while CI runs, an agent works or a
+  mission is open, every 5 min otherwise, and never with nothing to follow.
+- A mission's threads are read when it has none yet, when its PR's head or open thread count
+  changes, and when a prompted agent finishes. A failed read keeps what was known, so it never
+  looks like a clean review.
+- Merged and closed PRs are stored and never asked about again.
 
 ## Watch out
 
-- A `rex do` script sees and acts on a session's blocks only after `rex.session.attach` (listing, reading, `session.focus_block`).
-- Empty Lua tables come back from `rex do --json` as `{}`, not `[]`.
-- `rex.log` does nothing in config actions: they report failures with `error(msg, 0)`, which also
-  makes `rex do` exit 1. Prompts don't work inside `pcall`.
-- This Rex has no terminal `input` method (the docs list one): keys and pastes go through
-  `rex send-key` and `block.event`.
-- Rex shows one column fewer than a pane reports: the board draws one column narrower.
-- In the Send prompt Return picks the first item: it is the PR's own agent, or "Nobody yet" when
-  that agent isn't running, never another agent.
-- In "this session" the header counts the other sessions with agents (`· 2 more (s)`).
-- `cmd+k` is Rex's Change Session; the PR list is `alt+cmd+k`.
-- A plain shell has no status records, so its read bookmark never moves: it is read once, and a
-  `gh pr create` there later isn't found until the board restarts.
-- An agent on the alternate screen gives `rex capture` only its screen; Herdr's once-a-minute peek
-  at screen-only agents isn't ported.
+- Codex starts `idle` and runs its prompt up to a minute later: don't prompt it twice.
+- The `rex` binary isn't on PATH outside Rex: `rex.rs` falls back to the one in the Mac app.
+- An agent on the alternate screen gives `rex capture` only its screen.
+- A plain shell has no status records, so it's read once. A `gh pr create` there later is found
+  only through the branch lookup.
 
 ## Tried live
 
-Opening the board, finding an agent and its PR, Answer (keys), say and a multi-line send (one
-paste, one submit), and Send CI failure from the palette.
+Against a scratch Rex session, with local stand-in agents and public PRs (nothing written to
+GitHub):
+
+- The Agents view across three sessions.
+- Answer on a numbered question.
+- Send CI failure with a real job log.
+- New mission, the brief, dispatch (worktree and window), the PR found from READY, findings from
+  real review threads, a verdict and the round sent, a review started by hand and by auto-review,
+  Ready, and close out (panes, worktree, branch).
 
 ## Not yet tried live
 
-`rex do <action>` started from the board pane's keys, how the status records look in the
-Activity sidebar, and "Edit first…".
+A real implementer and reviewer (Claude Code, Codex) opening and reviewing a PR end to end, the
+⌘⇧O action after `rex config reload`, editing a message before sending (`e`), Triage with your own
+searches, and how the status record looks in the Activity sidebar.
