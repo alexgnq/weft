@@ -24,6 +24,9 @@ Rex is the truth, not memory.
    scratch settings.
 4. **See it work** on screen, not only in a passing test.
 5. **Docs in the same commit.** RECIPE.md, and README.md when people see the change.
+6. **Release** is a push to `main`: people install with `cargo install --git` and `rexo install`,
+   which carries `lua/orchestrator.lua` inside the binary. Try `rexo install` against a scratch
+   `REX_CONFIG`, never the person's `init.lua`.
 
 ## Working beside the person
 

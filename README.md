@@ -44,19 +44,17 @@ reports its own status to Rex too, so the sidebar says when it needs you.
 ## Install
 
 ```sh
-git clone <this repo> ~/code/rex-orchestrator
-cd ~/code/rex-orchestrator && cargo build --release
-ln -s ~/code/rex-orchestrator/lua/orchestrator.lua ~/.config/rex/orchestrator.lua
+cargo install --git https://github.com/alexgnq/rex-orchestrator
+rexo install
+rex config reload
 ```
 
-Add to `~/.config/rex/init.lua`, then run `rex config reload`:
-
-```lua
-require("orchestrator").setup{ root = "~/code/rex-orchestrator" }
-```
+`rexo install` puts the ⌘⇧O action in `~/.config/rex/orchestrator.lua` (beside `REX_CONFIG` when
+that's set) and adds one marked line to `init.lua` that loads it. Run it again after an upgrade.
+`rexo uninstall` removes both. If your `init.lua` already loads `orchestrator`, it's left as it is.
 
 **⌘⇧O** opens mission control beside the focused pane, or goes to it when it's open. You can
-also run `target/release/rexo` in any Rex pane. `rexo --demo` shows it on made-up missions and
+also run `rexo` in any Rex pane. `rexo --demo` shows it on made-up missions and
 agents, without touching Rex or GitHub. In Kitty-graphics-capable terminals like Rex, small header
 and agent icons render via the Kitty graphics protocol; set `REXO_NO_GRAPHICS=1` to use plain
 Unicode fallbacks instead.

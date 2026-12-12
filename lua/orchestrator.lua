@@ -1,8 +1,8 @@
 -- Opens mission control (the rexo TUI) beside the focused pane, or goes to it when it's open.
 --
--- In ~/.config/rex/init.lua:
---   require("orchestrator").setup{ root = "~/code/rex-orchestrator" }
--- with ~/.config/rex/orchestrator.lua a symlink to this file. Options:
+-- `rexo install` copies this file to ~/.config/rex/orchestrator.lua and adds to init.lua:
+--   require("orchestrator").setup{ bin = "/path/to/rexo" }
+-- From a checkout, root = "~/code/rex-orchestrator" works too. Options:
 --   bin  = path to rexo (default: <root>/target/release/rexo)
 --   key  = shortcut (default "cmd+shift+o"; false for none)
 --

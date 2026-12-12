@@ -7,6 +7,7 @@ mod demo;
 mod engine;
 mod github;
 mod graphics;
+mod install;
 mod mission;
 mod rex;
 mod rounds;
@@ -91,6 +92,7 @@ const USAGE: &str = "rexo: mission control for coding agents in Rex
 
 Usage:
   rexo            open mission control (best in a Rex pane)
+  rexo install    add the ⌘⇧O action to Rex (rexo uninstall removes it)
   rexo --demo     try it with made-up missions and agents (nothing is sent)
   rexo --demo-html <dir>  write its main screens as HTML
   rexo --version  print the version
@@ -147,6 +149,20 @@ async fn main() -> Result<()> {
         }
         Some("--demo") => return run_demo().await,
         Some("--bench") => return run_bench(),
+        Some(cmd @ ("install" | "uninstall")) => {
+            let init = install::init_file();
+            let done = if cmd == "install" {
+                let bin = std::env::current_exe()?.canonicalize()?;
+                install::install(&init, &bin)?
+            } else {
+                install::uninstall(&init)?
+            };
+            for line in done {
+                println!("{line}");
+            }
+            println!("Run `rex config reload` to apply it{}.", if cmd == "install" { "; then ⌘⇧O opens mission control" } else { "" });
+            return Ok(());
+        }
         Some(_) => {
             println!("{USAGE}");
             return Ok(());

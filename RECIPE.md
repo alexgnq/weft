@@ -20,6 +20,7 @@ so a full-screen terminal app does both.
 | `src/app.rs`, `src/ui.rs` | Keys and drawing |
 | `src/timing.rs` | Optional `REXO_TIMING=<file>` latency log (no-op when unset) |
 | `src/graphics.rs` | Kitty graphics protocol (`U=1`) detection, procedural RGBA icons/bars, plain-cell fallback |
+| `src/install.rs` | `rexo install`/`uninstall`: write the built-in `orchestrator.lua` beside Rex's `init.lua` and add (or remove) one marked line loading it; never writes through a link, never replaces a foreign file |
 | `lua/orchestrator.lua` | The one palette action, Mission Control (⌘⇧O): open or go to the pane labelled `mission control` |
 
 ## Files
