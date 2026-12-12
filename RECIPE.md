@@ -10,7 +10,7 @@ so a full-screen terminal app does both.
 
 | File | What it does |
 |---|---|
-| `src/rex.rs` | The only Rex caller, through the `rex` CLI: the event stream, one `rex do` script for the whole world, `rex api call` for the rest |
+| `src/rex.rs` | The only Rex caller, through the `rex` CLI: the event stream, one persistent `rex do` worker (world, terminal reads, API calls, focus), and pane/key helpers |
 | `src/github.rs` | The only GitHub caller, through `gh api` |
 | `src/engine.rs` | The core: one task owns all state, reads Rex and GitHub, moves missions, publishes a `View` |
 | `src/mission.rs` | Missions: stages, the ready gate, briefs (pure) |
@@ -18,6 +18,7 @@ so a full-screen terminal app does both.
 | `src/urls.rs`, `src/rounds.rs` | PR links in terminal text; messages for agents; reading an agent's choices (pure) |
 | `src/settings.rs` | settings.json, agent profiles, model families (pure) |
 | `src/app.rs`, `src/ui.rs` | Keys and drawing |
+| `src/timing.rs` | Optional `REXO_TIMING=<file>` latency log (no-op when unset) |
 | `lua/orchestrator.lua` | The one palette action, Mission Control (⌘⇧O): open or go to the pane labelled `mission control` |
 
 ## Files
@@ -139,34 +140,45 @@ choice isn't picked.
 
 ## Rex
 
-- **Events**: one `rex events --all --json`, restarted 3 s after it ends. Block created or closed,
-  windows, labels, status changes, process, title and folder changes all mark the world stale.
-  Reading follows 250 ms later, plus every 20 s as a fallback. Client connects (mission control's
-  own calls make them) are ignored.
-- **The world**: one `rex do` Lua script lists sessions, attaches to each, and reads each
-  terminal's process, title and status records.
-- **Reading a terminal**: `rex capture --unwrap --trim`, 4,000 lines the first time and 400 after.
-  A terminal is read only when its status signature changes and it isn't working.
+- **Events**: one `rex events --all --json`, restarted 3 s after it ends. Status, title, process
+  and block-closed events apply directly to the cached world in place (capturing only that terminal
+  when its status signature changes and it isn't working). Structural events (sessions, windows,
+  labels, new blocks, folder changes) schedule a full world read 40 ms later, plus every 20 s as a
+  fallback. Client connects (mission control's own calls make them) are ignored.
+- **The worker**: one persistent `rex do -e` Lua process keeps a Rex connection and session
+  attachments alive, serving world snapshots, single and batched terminal reads, API calls, and
+  focus over JSON lines (restarted automatically if it exits).
+- **Reading a terminal**: `block.method` `format` (with `unwrap`, `trim`, and `blob_read` for
+  large scrollback) through the persistent worker, 4,000 lines the first time and 400 after. On
+  startup the view publishes right after the world snapshot, then unread terminals are captured in
+  one batch. A terminal is read only when its status signature changes and it isn't working.
+- **Remotes**: each local folder's `origin` remote is read from `.git/config` (following worktree
+  `commondir`) directly in Rust, falling back to `git remote get-url origin` when `[include]` or
+  `[url]` rules appear.
 - **Writing**: a paste is `block.event` (bracketed when the program asks for it), then Enter
   80 ms later. Keys are `rex send-key`, one per process, 50 ms apart. Going to an agent is
   `session.focus_block`, plus `client.perform session.select` for each app client. Panes are
   `rex run` (new window) and `rex split`, with `--interactive` so agents find their login PATH.
-- Every call passes `--autostart=false`. `rex api call` attaches to the session in its arguments
-  itself.
+- Every call passes `--autostart=false`.
 - Mission control reports `blocked` ("N need you") or `idle` as app `rex-orchestrator` (OSC 7501),
   and `clear` when it quits.
+- **Drawing**: event-driven — redraws only on key/resize, changed `View` snapshots, UI messages, a
+  120 ms spinner timer while a working agent is visible on the active tab, a one-shot toast expiry
+  timer, and a 60 s timer when relative wait times are visible.
 
 ## GitHub
 
 - Everything goes through `gh`: `gh api graphql --input -` with values as variables, and `gh api
   --allow-escape-sequences` for job logs. The token stays with gh. With `githubUser` set, that
-  account's token is passed to gh alone, as `GH_TOKEN`.
-- One GraphQL request (40 aliases per batch) covers every followed PR, every agent's branch, and
-  every mission branch without a PR yet. It runs every 30 s while CI runs, an agent works or a
+  account's token is resolved lazily in the background (without blocking startup) and passed to gh
+  alone, as `GH_TOKEN`.
+- One GraphQL request (40 aliases per batch, batches run concurrently) covers every followed PR,
+  every agent's branch, and every mission branch without a PR yet. Triage queries and CI job log
+  fetches also run concurrently. Polling runs every 30 s while CI runs, an agent works or a
   mission is open, every 5 min otherwise, and never with nothing to follow.
 - A mission's threads are read when it has none yet, when its PR's head or open thread count
-  changes, and when a prompted agent finishes. A failed read keeps what was known, so it never
-  looks like a clean review.
+  changes, and when a prompted agent finishes. A failed read keeps what was known (so it never
+  looks like a clean review) and backs off for 30 s (cleared on manual refresh).
 - Merged and closed PRs are stored and never asked about again.
 
 ## Watch out
