@@ -415,7 +415,7 @@ impl App {
                 Some(u) => self.send(Cmd::Open { url: u }),
                 None => self.toast("No PR yet", true),
             },
-            KeyCode::Char('x') if !m.m.closed_out => self.modal = Some(Modal::Confirm {
+            KeyCode::Char('x') if m.m.dispatched && !m.m.closed_out => self.modal = Some(Modal::Confirm {
                 text: format!(
                     "Close out \"{}\"? Its panes close, the worktree {} goes (if it's clean), and the branch goes if the PR merged.",
                     m.m.title, m.m.worktree

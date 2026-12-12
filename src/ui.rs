@@ -4,7 +4,7 @@ use crate::app::{App, Modal, Row, TABS, Tab};
 use crate::board::{Card, Column, waited};
 use crate::engine::{MissionView, now_ms};
 use crate::graphics::{self, AgentKind};
-use crate::mission::Stage;
+use crate::mission::{Stage, Waiting};
 use crate::rounds::Verdict;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -139,6 +139,23 @@ fn ci_glyph(checks: Option<&str>) -> Span<'static> {
     }
 }
 
+fn ci_label(checks: Option<&str>, bg: Color) -> Option<Span<'static>> {
+    match checks {
+        Some("SUCCESS") => Some(Span::styled("CI ✓", Style::new().fg(GREEN).bg(bg))),
+        Some("FAILURE" | "ERROR") => Some(Span::styled("CI ✗", Style::new().fg(RED).bg(bg))),
+        Some("PENDING" | "EXPECTED") => Some(Span::styled("CI …", Style::new().fg(AMBER).bg(bg))),
+        _ => None,
+    }
+}
+
+fn done_label(m: &MissionView) -> (&'static str, Color, Color) {
+    if m.pr.as_ref().is_some_and(|p| p.state == "MERGED") {
+        ("Merged", GREEN, GREEN_BG)
+    } else {
+        ("Closed out", DIM, NEUTRAL_BG)
+    }
+}
+
 fn stage_colors(s: Stage) -> (Color, Color) {
     match s {
         Stage::Draft | Stage::Closed => (DIM, NEUTRAL_BG),
@@ -153,9 +170,14 @@ fn pill(label: &str, fg: Color, bg: Color) -> Span<'static> {
     Span::styled(format!(" {label} "), Style::new().fg(fg).bg(bg).bold())
 }
 
-fn stage_pill(s: Stage) -> Span<'static> {
-    let (fg, bg) = stage_colors(s);
-    pill(s.label(), fg, bg)
+fn mission_stage_pill(m: &MissionView) -> Span<'static> {
+    if m.m.closed_out {
+        let (label, fg, bg) = done_label(m);
+        return pill(label, fg, bg);
+    }
+    let (fg, bg) = stage_colors(m.status.stage);
+    let label = if m.status.stage == Stage::Closed { "PR closed" } else { m.status.stage.label() };
+    pill(label, fg, bg)
 }
 
 fn column_pill(c: Column, reason: Option<&str>) -> Span<'static> {
@@ -319,6 +341,170 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+/// Context-sensitive footer hints: only advertise keys that do something for the current selection.
+fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
+    if let Some(i) = app.verdicts {
+        let mut keys = vec![("y", "fix"), ("n", "drop")];
+        if let Some(m) = app.mission() {
+            let open: Vec<_> = m.threads.iter().filter(|t| !t.resolved).collect();
+            if let Some(t) = open.get(i.min(open.len().saturating_sub(1))) {
+                if m.m.verdicts.contains_key(&t.id) {
+                    keys.push(("u", "undo"));
+                }
+                if t.link().is_some() {
+                    keys.push(("o", "PR"));
+                }
+            }
+            let impl_alive = m.m.implementer.block.as_deref().is_some_and(|b| app.view.pane(b).is_some());
+            let can_send = m.m.pr.is_some()
+                && !open.is_empty()
+                && open.iter().all(|t| m.m.verdicts.contains_key(&t.id))
+                && open.iter().any(|t| m.m.verdicts.get(&t.id).is_some_and(|j| j.sent.is_none()))
+                && impl_alive
+                && m.implementer.as_deref() != Some("blocked");
+            if can_send {
+                keys.push(("s", "send round"));
+            }
+        }
+        keys.push(("esc", "back"));
+        return keys;
+    }
+
+    let mut list = match app.tab {
+        Tab::Missions => match app.mission() {
+            None => vec![("n", "new mission"), ("3", "triage"), ("R", "refresh")],
+            Some(m) if m.status.stage == Stage::Draft => {
+                vec![("d", "dispatch"), ("e", "edit brief"), ("X", "discard"), ("n", "new")]
+            }
+            Some(m) if m.m.closed_out => {
+                let mut k = Vec::new();
+                if m.m.pr.is_some() || m.m.source.as_deref().is_some_and(|s| s.starts_with("https://")) {
+                    k.push(("o", "PR"));
+                }
+                k.push(("n", "new"));
+                k.push(("R", "refresh"));
+                k
+            }
+            Some(m) => {
+                let open: Vec<_> = m.threads.iter().filter(|t| !t.resolved).collect();
+                let impl_alive = m.m.implementer.block.as_deref().is_some_and(|b| app.view.pane(b).is_some());
+                let rev_alive = m.m.reviewer.block.as_deref().is_some_and(|b| app.view.pane(b).is_some());
+                let asking = m.implementer.as_deref() == Some("blocked") || m.reviewer.as_deref() == Some("blocked");
+                let can_send = m.m.pr.is_some()
+                    && !open.is_empty()
+                    && open.iter().all(|t| m.m.verdicts.contains_key(&t.id))
+                    && open.iter().any(|t| m.m.verdicts.get(&t.id).is_some_and(|j| j.sent.is_none()))
+                    && impl_alive
+                    && m.implementer.as_deref() != Some("blocked");
+                let can_review = m.m.pr.is_some()
+                    && m.pr.as_ref().is_none_or(|p| p.state == "OPEN")
+                    && m.reviewer.as_deref() != Some("working")
+                    && m.m.waiting_on != Some(Waiting::Reviewer);
+                let can_ci = m.m.pr.is_some() && m.pr.as_ref().is_some_and(|p| p.failing());
+                let can_open = m.m.pr.is_some() || m.m.source.as_deref().is_some_and(|s| s.starts_with("https://"));
+
+                let mut k = Vec::new();
+                if asking {
+                    k.push(("a", "answer"));
+                }
+                if !open.is_empty() {
+                    k.push(("f", "verdicts"));
+                }
+                if can_send {
+                    k.push(("s", "send round"));
+                }
+                if can_ci {
+                    k.push(("c", "CI"));
+                }
+                if can_review {
+                    k.push(("r", "review"));
+                }
+                if impl_alive {
+                    k.push(("g", "go"));
+                }
+                if rev_alive {
+                    k.push(("G", "reviewer"));
+                }
+                if can_open {
+                    k.push(("o", "PR"));
+                }
+                if m.m.dispatched && !m.m.closed_out {
+                    k.push(("x", "close out"));
+                }
+                k
+            }
+        },
+        Tab::Agents => match app.selected() {
+            Some(Row::Agent(s, g)) => {
+                let grp = &app.view.sessions[s].groups[g];
+                let alive = grp.agent.is_some() && !grp.ended;
+                let asking = grp.agent.as_ref().and_then(|a| a.status.as_deref()) == Some("blocked");
+                let has_pr = !grp.cards.is_empty();
+                let has_ci = grp.cards.iter().any(|c| c.pr.failing());
+                let has_threads = grp.cards.iter().any(|c| c.pr.open_threads > 0);
+                let mut k = Vec::new();
+                if alive {
+                    k.push(("↵", "go to"));
+                }
+                if asking {
+                    k.push(("a", "answer"));
+                }
+                if alive {
+                    k.push(("s", "say"));
+                }
+                if has_ci {
+                    k.push(("c", "CI"));
+                }
+                if has_threads {
+                    k.push(("t", "threads"));
+                }
+                if has_pr {
+                    k.push(("o", "PR"));
+                }
+                if k.is_empty() {
+                    k.push(("R", "refresh"));
+                }
+                k
+            }
+            Some(Row::Card(s, g, c)) => {
+                let grp = &app.view.sessions[s].groups[g];
+                let pr = &grp.cards[c].pr;
+                let alive = grp.agent.is_some() && !grp.ended;
+                let asking = grp.agent.as_ref().and_then(|a| a.status.as_deref()) == Some("blocked");
+                let mut k = Vec::new();
+                if alive {
+                    k.push(("↵", "go to"));
+                }
+                if asking {
+                    k.push(("a", "answer"));
+                }
+                if alive {
+                    k.push(("s", "say"));
+                }
+                if pr.failing() {
+                    k.push(("c", "CI"));
+                }
+                if pr.open_threads > 0 {
+                    k.push(("t", "threads"));
+                }
+                k.push(("o", "PR"));
+                k
+            }
+            _ => vec![("R", "refresh")],
+        },
+        Tab::Triage => match app.selected() {
+            Some(Row::Issue(_)) => vec![("↵", "new mission"), ("o", "open"), ("R", "refresh")],
+            _ => vec![("n", "new mission"), ("R", "refresh")],
+        },
+    };
+    if !app.wide && app.detail {
+        list.insert(0, ("esc", "list"));
+    } else if !app.wide && app.selected().is_some() {
+        list.insert(0, ("↵", "detail"));
+    }
+    list
+}
+
 fn footer(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width as usize;
     if let Some((t, err, at)) = &app.toast {
@@ -337,25 +523,7 @@ fn footer(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let mut keys: Vec<(&str, &str)> = if app.verdicts.is_some() {
-        vec![("y", "fix"), ("n", "drop"), ("u", "undo"), ("o", "PR"), ("s", "send round"), ("esc", "back")]
-    } else {
-        let mut list = match app.tab {
-            Tab::Missions => match app.mission().map(|m| m.status.stage) {
-                Some(Stage::Draft) => vec![("d", "dispatch"), ("e", "edit brief"), ("X", "discard"), ("n", "new")],
-                Some(_) => vec![("f", "verdicts"), ("s", "send"), ("r", "review"), ("g", "go"), ("a", "answer"), ("o", "PR"), ("x", "close")],
-                None => vec![("n", "new mission"), ("3", "triage"), ("q", "quit")],
-            },
-            Tab::Agents => vec![("↵", "go to"), ("a", "answer"), ("s", "say"), ("c", "CI"), ("t", "threads"), ("o", "PR")],
-            Tab::Triage => vec![("↵", "new mission"), ("o", "open"), ("R", "reload")],
-        };
-        if !app.wide && app.detail {
-            list.insert(0, ("esc", "list"));
-        } else if !app.wide {
-            list.insert(0, ("↵", "detail"));
-        }
-        list
-    };
+    let mut keys = footer_keys(app);
 
     // Always pin `? help` on the right so narrow viewports never clip it.
     let help_spans = vec![keycap("?"), Span::styled(" help ", Style::new().fg(DIM).bg(BG_ELEVATED))];
@@ -461,7 +629,7 @@ fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is
         Row::Mission(i) => {
             let m = &v.missions[*i];
             let st = m.status.stage;
-            let badge = stage_pill(st);
+            let badge = mission_stage_pill(m);
             let bw = badge.width();
             let title = trunc(&m.m.title, w.saturating_sub(bw + 3));
             let gap = w.saturating_sub(2 + title.width() + bw);
@@ -478,29 +646,68 @@ fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is
 
             let mut l2 = vec![
                 if on { Span::styled("▎ ", Style::new().fg(if focused { ACCENT } else { BORDER_FOCUS }).bg(bg)) } else { Span::styled("  ", Style::new().bg(bg)) },
-                state_glyph(app, m.implementer.as_deref()),
-                Span::styled(" ", Style::new().bg(bg)),
             ];
-            if m.m.reviewer.block.is_some() {
-                l2.push(state_glyph(app, m.reviewer.as_deref()));
-                l2.push(Span::styled(" ", Style::new().bg(bg)));
-            }
             let repo_short = m.m.repo.split('/').nth(1).unwrap_or(&m.m.repo).to_string();
             let repo_disp = if w >= 56 { m.m.repo.clone() } else { repo_short };
             l2.push(Span::styled(repo_disp, Style::new().fg(if on { TEXT_SOFT } else { DIM }).bg(bg)));
             if let Some(p) = &m.pr {
-                l2.push(Span::styled(format!(" #{} ", p.number), Style::new().fg(ACCENT).bg(bg)));
-                l2.push(ci_glyph(p.checks.as_deref()));
+                l2.push(Span::styled(format!(" #{}", p.number), Style::new().fg(ACCENT).bg(bg)));
+                let skip_ci_badge = m.m.closed_out || m.status.needs.as_deref() == Some("CI failed");
+                if !skip_ci_badge {
+                    if let Some(ci) = ci_label(p.checks.as_deref(), bg) {
+                        l2.push(Span::styled(" · ", Style::new().fg(meta_c).bg(bg)));
+                        l2.push(ci);
+                    }
+                }
             }
             if m.m.round > 0 {
                 l2.push(Span::styled(format!(" · r{}", m.m.round), Style::new().fg(meta_c).bg(bg)));
             }
+
+            // One clear status tail: what needs you, else which agent is actively working.
             if let Some(n) = &m.status.needs {
                 let used: usize = l2.iter().map(|s| s.width()).sum();
-                let room = w.saturating_sub(used + 3);
+                let asking = m.implementer.as_deref() == Some("blocked") || m.reviewer.as_deref() == Some("blocked");
+                let ci_fail = n == "CI failed";
+                let prefix = if asking { "◆ " } else if ci_fail { "✗ " } else { "" };
+                let room = w.saturating_sub(used + 3 + prefix.width());
                 if room >= 6 {
+                    let fg = if st == Stage::Ready {
+                        GREEN
+                    } else if ci_fail {
+                        RED
+                    } else {
+                        AMBER
+                    };
                     l2.push(Span::styled(" · ", Style::new().fg(meta_c).bg(bg)));
-                    l2.push(Span::styled(trunc(n, room), Style::new().fg(if st == Stage::Ready { GREEN } else { AMBER }).bg(bg)));
+                    if !prefix.is_empty() {
+                        l2.push(Span::styled(prefix, Style::new().fg(fg).bg(bg).bold()));
+                    }
+                    l2.push(Span::styled(trunc(n, room), Style::new().fg(fg).bg(bg)));
+                }
+            } else if !m.m.closed_out {
+                let active: Option<(&str, Color)> = if m.reviewer.as_deref() == Some("working") {
+                    Some(("reviewing", PURPLE))
+                } else if m.implementer.as_deref() == Some("working") {
+                    Some((if m.m.round == 0 { "building" } else { "fixing" }, CYAN))
+                } else if m.implementer.as_deref() == Some("error") {
+                    Some(("impl error", RED))
+                } else if m.reviewer.as_deref() == Some("error") {
+                    Some(("reviewer error", RED))
+                } else {
+                    None
+                };
+                if let Some((label, fg)) = active {
+                    let used: usize = l2.iter().map(|s| s.width()).sum();
+                    if used + 5 + label.width() <= w {
+                        l2.push(Span::styled(" · ", Style::new().fg(meta_c).bg(bg)));
+                        let g = if fg == RED { "✗ " } else { spinner(app) };
+                        l2.push(Span::styled(g, Style::new().fg(fg).bg(bg)));
+                        if fg != RED {
+                            l2.push(Span::styled(" ", Style::new().bg(bg)));
+                        }
+                        l2.push(Span::styled(label, Style::new().fg(fg).bg(bg)));
+                    }
                 }
             }
             let line2 = pad_line(l2, w, bg);
@@ -565,10 +772,15 @@ fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is
             let mut spans = vec![
                 bar,
                 Span::styled(branch_stem, Style::new().fg(meta_c).bg(bg)),
-                ci_glyph(p.checks.as_deref()),
-                Span::styled(format!(" #{} ", p.number), Style::new().fg(ACCENT).bg(bg)),
+                Span::styled(format!("#{} ", p.number), Style::new().fg(ACCENT).bg(bg)),
                 Span::styled(format!("{repo} "), Style::new().fg(DIM).bg(bg)),
             ];
+            if card.column != Column::Done && card.reason != Some("CI failed") {
+                if let Some(ci) = ci_label(p.checks.as_deref(), bg) {
+                    spans.push(ci);
+                    spans.push(Span::styled("  ", Style::new().bg(bg)));
+                }
+            }
             let badge = column_pill(card.column, card.reason);
             let threads = if p.open_threads > 0 { format!("✎{} ", p.open_threads) } else { String::new() };
             let prefix_w: usize = spans.iter().map(|s| s.width()).sum();
@@ -666,38 +878,60 @@ fn kv(k: &str, v: Vec<Span<'static>>) -> Line<'static> {
     Line::from(s)
 }
 
-/// Compact lifecycle stepper showing where a mission sits in its journey.
-fn pipeline_line(stage: Stage, w: usize) -> Line<'static> {
-    let steps = [
-        ("Brief", 0u8, DIM),
-        ("Build", 1, CYAN),
-        ("Review", 2, PURPLE),
-        ("Verdicts", 3, AMBER),
-        ("Ready", 4, GREEN),
-    ];
+/// Lifecycle stepper showing the repeating review loop honestly:
+/// Brief ── Build ── (Review / Verdicts / Fixing rN ↻) ── Ready / Merged / Closed out.
+fn pipeline_line(m: &MissionView, w: usize) -> Line<'static> {
+    let stage = m.status.stage;
     let cur: u8 = match stage {
         Stage::Draft => 0,
         Stage::Building => 1,
-        Stage::Review => 2,
-        Stage::Verdicts | Stage::Fixing => 3,
-        Stage::Ready | Stage::Merged | Stage::Closed => 4,
+        Stage::Review | Stage::Verdicts | Stage::Fixing => 2,
+        Stage::Ready | Stage::Merged | Stage::Closed => 3,
     };
-    let conn = if w >= 58 { " ── " } else { " ─ " };
+    let round_sfx = if m.m.round > 0 { format!(" r{}", m.m.round) } else { String::new() };
+    let loop_label = match stage {
+        Stage::Review => format!("Review{round_sfx} ↻"),
+        Stage::Verdicts => format!("Verdicts{round_sfx} ↻"),
+        Stage::Fixing => format!("Fixing{round_sfx} ↻"),
+        Stage::Draft | Stage::Building => "Review ↻".to_string(),
+        Stage::Ready | Stage::Merged | Stage::Closed => format!("Review{round_sfx}"),
+    };
+    let loop_color = match stage {
+        Stage::Review => PURPLE,
+        Stage::Verdicts => AMBER,
+        Stage::Fixing => CYAN,
+        _ => PURPLE,
+    };
+    let (end_label, end_color) = if m.m.closed_out {
+        let (lbl, fg, _) = done_label(m);
+        (lbl, fg)
+    } else if stage == Stage::Merged {
+        ("Merged", GREEN)
+    } else if stage == Stage::Closed {
+        ("PR closed", DIM)
+    } else {
+        ("Ready", GREEN)
+    };
+
+    let steps: [(String, u8, Color); 4] = [
+        ("Brief".into(), 0, DIM),
+        ("Build".into(), 1, CYAN),
+        (loop_label, 2, loop_color),
+        (end_label.into(), 3, end_color),
+    ];
+    let conn = if w >= 54 { " ── " } else { " ─ " };
     let mut spans: Vec<Span<'static>> = Vec::new();
-    for (idx, (label, step, active_c)) in steps.iter().enumerate() {
+    for (idx, (name, step, active_c)) in steps.into_iter().enumerate() {
         if idx > 0 {
-            let line_c = if *step <= cur { BORDER_FOCUS } else { BORDER_SUBTLE };
+            let line_c = if step <= cur { BORDER_FOCUS } else { BORDER_SUBTLE };
             spans.push(Span::styled(conn, Style::new().fg(line_c)));
         }
-        let is_fix = stage == Stage::Fixing && *step == 3;
-        let name = if is_fix { "Fixing" } else if stage == Stage::Merged && *step == 4 { "Merged" } else { label };
-        let col = if is_fix { CYAN } else { *active_c };
-        if *step < cur {
-            spans.push(Span::styled("✓ ", Style::new().fg(GREEN)));
-            spans.push(Span::styled(name, Style::new().fg(DIM)));
-        } else if *step == cur {
-            spans.push(Span::styled("◉ ", Style::new().fg(col).bold()));
-            spans.push(Span::styled(name, Style::new().fg(col).bold()));
+        if step < cur || (step == 3 && m.m.closed_out) {
+            spans.push(Span::styled("✓ ", Style::new().fg(if step == 3 { end_color } else { GREEN })));
+            spans.push(Span::styled(name, Style::new().fg(if step == 3 { end_color } else { DIM })));
+        } else if step == cur {
+            spans.push(Span::styled("◉ ", Style::new().fg(active_c).bold()));
+            spans.push(Span::styled(name, Style::new().fg(active_c).bold()));
         } else {
             spans.push(Span::styled("○ ", Style::new().fg(FAINT)));
             spans.push(Span::styled(name, Style::new().fg(FAINT)));
@@ -744,61 +978,59 @@ fn findings_bar_spans(cols: usize, keep: usize, drop: usize, pending: usize) -> 
 fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
     let focused = app.verdicts.is_some() || (!app.wide && app.detail);
     let block = if app.verdicts.is_some() {
-        panel(
-            "Verdicts",
-            true,
-            Some(Span::styled("y fix · n drop · u undo · s send", Style::new().fg(AMBER).bg(BG_SURFACE))),
-        )
+        panel("Verdicts", true, None)
     } else {
-        let right = if m.m.round > 0 {
-            Some(Span::styled(format!("round {}", m.m.round), Style::new().fg(DIM).bg(BG_SURFACE)))
-        } else {
-            None
-        };
-        panel("Mission", focused, right)
+        panel("Mission", focused, None)
     };
     let inner = block.inner(area);
     let w = inner.width as usize;
 
     let st = m.status.stage;
-    let badge = stage_pill(st);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut gfx_slots: Vec<(usize, u16, u16, u32, Color)> = Vec::new(); // (line_idx, col_offset, cols, img_id, bg)
     let has_gfx = app.graphics.is_some();
 
-    // Title + stage pill
-    let title = trunc(&m.m.title, w.saturating_sub(badge.width() + 2));
-    let pad = w.saturating_sub(title.width() + badge.width());
-    lines.push(pad_line(
-        vec![Span::styled(title, Style::new().fg(TEXT).bold()), Span::raw(" ".repeat(pad)), badge],
-        w,
-        BG_SURFACE,
-    ));
+    // Title (stage is shown by the stepper + callout below, not duplicated as a chip here)
+    let title = trunc(&m.m.title, w);
+    lines.push(pad_line(vec![Span::styled(title, Style::new().fg(TEXT).bold())], w, BG_SURFACE));
 
-    // Repo / branch subtitle
-    let mut sub = vec![
+    // Repo / branch subtitle (round is shown once in the stepper)
+    lines.push(Line::from(vec![
         soft(m.m.repo.clone()),
         faint(" · "),
         Span::styled(m.m.branch.clone(), Style::new().fg(ACCENT)),
         faint(format!(" ← {}", m.m.base)),
-    ];
-    if m.m.round > 0 {
-        sub.push(faint(format!(" · round {}", m.m.round)));
-    }
-    lines.push(Line::from(sub));
+    ]));
     lines.push(Line::raw(""));
 
-    // Lifecycle pipeline track
-    lines.push(pipeline_line(st, w));
+    // Repeating-loop lifecycle stepper
+    lines.push(pipeline_line(m, w));
 
-    // Prominent tinted needs-you callout banner
+    // Prominent tinted needs-you callout banner with selection-accurate hint
     if let Some(n) = &m.status.needs {
         lines.push(Line::raw(""));
-        let (fg, bg, hint) = match st {
-            Stage::Ready => (GREEN, GREEN_BG, "o open PR"),
-            Stage::Draft => (AMBER, AMBER_BG, "d dispatch · e brief"),
-            Stage::Verdicts => (AMBER, AMBER_BG, if app.verdicts.is_some() { "y fix · n drop" } else { "f verdicts" }),
-            _ => (AMBER, AMBER_BG, "s send"),
+        let asking = m.implementer.as_deref() == Some("blocked") || m.reviewer.as_deref() == Some("blocked");
+        let (fg, bg, hint) = if asking {
+            (AMBER, AMBER_BG, "a answer")
+        } else {
+            match st {
+                Stage::Ready => (GREEN, GREEN_BG, "o open PR"),
+                Stage::Draft => (AMBER, AMBER_BG, "d dispatch · e brief"),
+                Stage::Verdicts => {
+                    if app.verdicts.is_some() {
+                        (AMBER, AMBER_BG, "y fix · n drop")
+                    } else if n == "Send the round" {
+                        (AMBER, AMBER_BG, "s send round")
+                    } else {
+                        (AMBER, AMBER_BG, "f verdicts")
+                    }
+                }
+                Stage::Fixing if n == "CI failed" => (RED, RED_BG, "c send CI"),
+                Stage::Review => (AMBER, AMBER_BG, "r review"),
+                Stage::Merged | Stage::Closed => (AMBER, AMBER_BG, "x close out"),
+                Stage::Building if m.implementer.is_none() => (AMBER, AMBER_BG, "x close out"),
+                _ => (AMBER, AMBER_BG, "g go"),
+            }
         };
         let hint_w = hint.width() + 2;
         let msg = trunc(n, w.saturating_sub(3 + hint_w));
@@ -1199,7 +1431,7 @@ fn issue_detail(f: &mut Frame, app: &App, area: Rect) {
             lines.push(Line::from(vec![Span::styled("  • ", Style::new().fg(ACCENT)), dim(q.clone())]));
         }
         lines.push(Line::raw(""));
-        lines.push(Line::from(vec![keycap("↵"), dim(" start a mission from an issue   "), keycap("R"), dim(" reload")]));
+        lines.push(Line::from(vec![keycap("↵"), dim(" start a mission from an issue   "), keycap("R"), dim(" refresh")]));
         return empty(f, area, "Triage", &lines);
     };
     let focused = !app.wide && app.detail;
@@ -1367,7 +1599,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
                 ("x", "close out panes, worktree, branch"),
                 ("", ""),
                 ("VERDICTS", ""),
-                ("y · n · u", "keep (fix), drop with note, undo"),
+                ("y · n · u", "fix, drop with reason, undo"),
                 ("s · esc", "send round, return to missions"),
             ];
 
@@ -1611,6 +1843,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
                     let f_name = fam(i);
                     let well_bg = if on { BG_SELECTED } else { BG_SURFACE };
                     let f_pill = pill(f_name, DIM, NEUTRAL_BG);
+                    let auto_other = i == crate::app::F_REVIEW && !form.reviewer_touched && !same_fam;
                     let val_s = fl.text.clone();
                     let mut spans = vec![
                         label,
@@ -1619,9 +1852,25 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
                         Span::styled(if on { " › " } else { "   " }, Style::new().fg(ACCENT).bg(well_bg).bold()),
                     ];
                     let used = 6 + val_s.width();
-                    let gap = field_w.saturating_sub(used + f_pill.width() + 1);
+                    let auto_tag = if auto_other {
+                        if used + 21 + f_pill.width() + 2 <= field_w {
+                            Some("auto · other family")
+                        } else if used + 6 + f_pill.width() + 2 <= field_w {
+                            Some("auto")
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let tag_w = auto_tag.map(|t| t.width() + 2).unwrap_or(0);
+                    let gap = field_w.saturating_sub(used + tag_w + f_pill.width() + 1);
                     if gap > 0 {
                         spans.push(Span::styled(" ".repeat(gap), Style::new().bg(well_bg)));
+                    }
+                    if let Some(t) = auto_tag {
+                        spans.push(Span::styled(t, Style::new().fg(CYAN).bg(well_bg)));
+                        spans.push(Span::styled("  ", Style::new().bg(well_bg)));
                     }
                     spans.push(f_pill);
                     spans.push(Span::styled(" ", Style::new().bg(well_bg)));
@@ -1745,5 +1994,93 @@ mod tests {
         let c1 = list_col("Retry webhook deliveries");
         let c2 = list_col("Fix export rounding for invoices");
         assert_eq!(c1, c2, "selected mission shifted horizontally ({c1} vs {c2})");
+    }
+
+    #[test]
+    fn demo_statuses_follow_mission_status_and_place_blocked_in_needs_you() {
+        let v = crate::demo::view();
+        for mv in &v.missions {
+            let expected = crate::mission::status(
+                &mv.m,
+                &crate::mission::Facts {
+                    pr: mv.pr.as_ref(),
+                    threads: &mv.threads,
+                    implementer: mv.implementer.as_deref(),
+                    reviewer: mv.reviewer.as_deref(),
+                    auto_review: v.settings.auto_review,
+                    max_rounds: v.settings.max_rounds,
+                },
+            );
+            assert_eq!(mv.status, expected, "demo status diverged for {}", mv.m.id);
+        }
+        let export = v.missions.iter().find(|m| m.m.id == "export-rounding").unwrap();
+        assert_eq!(export.implementer.as_deref(), Some("blocked"));
+        assert!(export.status.needs.is_some(), "blocked mission must land under Needs you");
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = v;
+        let rows = app.mission_rows();
+        let in_flight_pos = rows.iter().position(|r| matches!(r, Row::Heading(h) if h.starts_with("In flight"))).unwrap();
+        let export_pos = rows.iter().position(|r| matches!(r, Row::Mission(i) if app.view.missions[*i].m.id == "export-rounding")).unwrap();
+        assert!(export_pos < in_flight_pos, "blocked export-rounding must appear under Needs you");
+    }
+
+    #[test]
+    fn detail_shows_loop_stepper_without_duplicate_stage_or_round() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = crate::demo::view();
+        let s = screen(&mut app, 150, 40);
+        let top_detail: String = s.lines().take(10).collect::<Vec<_>>().join("\n");
+        assert!(top_detail.contains("Verdicts r1 ↻"), "repeating loop stepper missing round/loop marker:\n{top_detail}");
+        assert!(!top_detail.contains("round 1"), "duplicate 'round 1' should not appear in detail header/subtitle:\n{top_detail}");
+        // Detail title line (row 3) must not repeat the stage pill (`Verdicts` only appears once on that row, in the list pane).
+        let title_row = s.lines().nth(4).unwrap_or("");
+        assert_eq!(title_row.matches("Verdicts").count(), 1, "stage pill duplicated in detail title row: {title_row}");
+        // Done mission says Merged (or Closed out), never bare Closed.
+        assert!(s.contains("Merged") && !s.contains(" Closed "));
+    }
+
+    #[test]
+    fn footer_hints_follow_selection_and_form_marks_auto_reviewer() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = crate::demo::view();
+
+        // First mission: Verdicts (1 finding pending, nobody asking) -> no `a answer`, no `s send round`.
+        let k0: Vec<&str> = footer_keys(&app).into_iter().map(|(k, _)| k).collect();
+        assert!(k0.contains(&"f") && !k0.contains(&"a") && !k0.contains(&"s"), "unexpected keys for Verdicts: {k0:?}");
+
+        // Move to blocked mission (Fix export rounding) -> `a answer` appears, no `f verdicts` or `o PR`.
+        while app.mission().is_some_and(|m| m.m.id != "export-rounding") {
+            app.on_key(KeyEvent::from(KeyCode::Down));
+        }
+        let kb: Vec<&str> = footer_keys(&app).into_iter().map(|(k, _)| k).collect();
+        assert!(kb.contains(&"a") && !kb.contains(&"f") && !kb.contains(&"o"), "unexpected keys for blocked mission: {kb:?}");
+
+        // Move to Draft -> `d dispatch`, `X discard`, no `x close out`.
+        while app.mission().is_some_and(|m| m.m.id != "dark-mode-charts") {
+            app.on_key(KeyEvent::from(KeyCode::Down));
+        }
+        let kd: Vec<&str> = footer_keys(&app).into_iter().map(|(k, _)| k).collect();
+        assert!(kd.contains(&"d") && kd.contains(&"X") && !kd.contains(&"x"), "unexpected keys for Draft: {kd:?}");
+
+        // Move to Done (closed out) -> no `x close out`, no `a answer`.
+        while app.mission().is_some_and(|m| m.m.id != "invoice-pdf") {
+            app.on_key(KeyEvent::from(KeyCode::Down));
+        }
+        let kdone: Vec<&str> = footer_keys(&app).into_iter().map(|(k, _)| k).collect();
+        assert!(!kdone.contains(&"x") && !kdone.contains(&"a") && kdone.contains(&"o"), "unexpected keys for Done: {kdone:?}");
+
+        // Triage uses `R refresh`, never `reload`.
+        app.on_key(KeyEvent::from(KeyCode::Char('3')));
+        let kt = footer_keys(&app);
+        assert!(kt.contains(&("R", "refresh")));
+
+        // New mission form marks reviewer as auto-picked from another model family.
+        app.on_key(KeyEvent::from(KeyCode::Enter));
+        let form_screen = screen(&mut app, 150, 40);
+        assert!(form_screen.contains("auto · other family"), "missing auto reviewer marker:\n{form_screen}");
     }
 }

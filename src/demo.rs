@@ -5,8 +5,9 @@ use crate::app::App;
 use crate::board::{Card, Column, Group, Pane};
 use crate::engine::{MissionView, SessionView, View, now_ms};
 use crate::github::{Issue, Pr};
-use crate::mission::{Judged, Mission, Next, Note, Role, Stage, Status, Waiting};
+use crate::mission::{self, Facts, Judged, Mission, Note, Role, Stage, Waiting};
 use crate::rounds::{Comment, Thread, Verdict};
+use crate::settings::Settings;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
@@ -77,12 +78,10 @@ fn mission(id: &str, title: &str, repo: &str, n: Option<u64>, round: u32) -> Mis
     }
 }
 
-fn st(stage: Stage, needs: Option<&str>) -> Status {
-    Status { stage, needs: needs.map(String::from), next: Next::Nothing }
-}
-
 pub fn view() -> View {
-    // Retry webhooks: the review is in, one finding judged, one not.
+    let settings = Settings::default();
+
+    // Retry webhooks: the review is in, two findings judged, one not.
     let retry_pr = pr("acme/billing-api", 467, "Retry webhook deliveries with backoff", Some("SUCCESS"), 3);
     let mut retry = mission("retry-webhooks", "Retry webhook deliveries", "acme/billing-api", Some(467), 1);
     retry.reviewed_head = retry_pr.head.clone();
@@ -113,6 +112,7 @@ pub fn view() -> View {
     let mut login = mission("sso-timeout", "SSO login times out on slow IdPs", "acme/web", Some(1204), 1);
     login.implementer.block = Some("login-impl".into());
     let login_pr = pr("acme/web", 1204, "Raise the SSO callback timeout", Some("FAILURE"), 0);
+    login.reviewed_head = login_pr.head.clone();
 
     let mut draft = mission("dark-mode-charts", "Dark mode for usage charts", "acme/web", None, 0);
     draft.dispatched = false;
@@ -124,16 +124,7 @@ pub fn view() -> View {
     let mut merged_pr = pr("acme/billing-api", 455, "Invoice PDFs in the customer's language", Some("SUCCESS"), 0);
     merged_pr.state = "MERGED".into();
 
-    let missions = vec![
-        MissionView { m: merged, status: st(Stage::Closed, None), pr: Some(merged_pr), threads: vec![], implementer: None, reviewer: None },
-        MissionView { m: draft, status: st(Stage::Draft, Some("Dispatch it")), pr: None, threads: vec![], implementer: None, reviewer: None },
-        MissionView { m: ledger, status: st(Stage::Ready, Some("Ready to merge")), pr: Some(ledger_pr), threads: vec![], implementer: Some("done".into()), reviewer: Some("done".into()) },
-        MissionView { m: export, status: st(Stage::Building, None), pr: None, threads: vec![], implementer: Some("working".into()), reviewer: None },
-        MissionView { m: alerts, status: st(Stage::Review, None), pr: Some(alerts_pr.clone()), threads: vec![], implementer: Some("done".into()), reviewer: Some("working".into()) },
-        MissionView { m: login, status: st(Stage::Fixing, Some("CI failed")), pr: Some(login_pr.clone()), threads: vec![], implementer: Some("idle".into()), reviewer: Some("done".into()) },
-        MissionView { m: retry, status: st(Stage::Verdicts, Some("1 finding needs a verdict")), pr: Some(retry_pr.clone()), threads: retry_threads, implementer: Some("idle".into()), reviewer: Some("done".into()) },
-    ];
-
+    // Build sessions first so every mission reads its live pane states from the same source of truth.
     let card = |p: &Pr, column, reason| Card { pr: p.clone(), column, reason, fixer: None };
     let g = |p: Pane, cards: Vec<Card>| Group { id: p.block.clone(), name: p.name.clone(), app: p.app.clone(), ended: false, agent: Some(p), cards };
     let billing = vec![
@@ -147,6 +138,55 @@ pub fn view() -> View {
         SessionView { id: "s1".into(), short: "a1b2c3".into(), label: "billing".into(), groups: billing, older: 2 },
         SessionView { id: "s2".into(), short: "d4e5f6".into(), label: "web".into(), groups: web, older: 0 },
     ];
+
+    let pane_state = |block: &Option<String>, fallback: Option<&str>| -> Option<String> {
+        let b = block.as_deref()?;
+        sessions
+            .iter()
+            .flat_map(|s| &s.groups)
+            .filter_map(|g| g.agent.as_ref())
+            .find(|p| p.block == b)
+            .and_then(|p| p.status.clone())
+            .or_else(|| fallback.map(String::from))
+    };
+
+    let build_mv = |m: Mission, pr: Option<Pr>, threads: Vec<Thread>, impl_fb: Option<&str>, rev_fb: Option<&str>| -> MissionView {
+        let implementer = pane_state(&m.implementer.block, impl_fb);
+        let reviewer = pane_state(&m.reviewer.block, rev_fb);
+        let status = mission::status(
+            &m,
+            &Facts {
+                pr: pr.as_ref(),
+                threads: &threads,
+                implementer: implementer.as_deref(),
+                reviewer: reviewer.as_deref(),
+                auto_review: settings.auto_review,
+                max_rounds: settings.max_rounds,
+            },
+        );
+        MissionView { m, status, pr, threads, implementer, reviewer }
+    };
+
+    let missions = vec![
+        build_mv(merged, Some(merged_pr), vec![], None, None),
+        build_mv(draft, None, vec![], None, None),
+        build_mv(ledger, Some(ledger_pr), vec![], Some("done"), Some("done")),
+        build_mv(export, None, vec![], None, None),
+        build_mv(alerts, Some(alerts_pr.clone()), vec![], None, None),
+        build_mv(login, Some(login_pr.clone()), vec![], None, Some("done")),
+        build_mv(retry, Some(retry_pr.clone()), retry_threads, None, Some("done")),
+    ];
+
+    let mut needs = 0usize;
+    for s in &sessions {
+        needs += s.groups.iter().filter(|g| g.agent.as_ref().and_then(|a| a.status.as_deref()) == Some("blocked")).count();
+        needs += s.groups.iter().flat_map(|g| &g.cards).filter(|c| c.column == Column::Needs).count();
+    }
+    needs += missions
+        .iter()
+        .filter(|m| m.status.needs.is_some() && m.status.stage != Stage::Closed && m.status.stage != Stage::Draft)
+        .count();
+
     let issue = |repo: &str, n: u64, title: &str, labels: &[&str], ago: i64, body: &str| Issue {
         url: format!("https://github.com/{repo}/issues/{n}"),
         number: n,
@@ -163,7 +203,7 @@ pub fn view() -> View {
         issue("acme/ledger", 93, "Export a tenant's ledger as CSV", &["feature"], 1440, "Finance wants a CSV per tenant and month."),
         issue("acme/billing-api", 476, "Webhook signatures should include a timestamp", &["security"], 2880, "Replay protection: sign the timestamp with the body."),
     ];
-    View { own_session: Some("s1".into()), sessions, missions, issues, issues_state: String::new(), error: None, needs: 4, connected: true, settings: Default::default() }
+    View { own_session: Some("s1".into()), sessions, missions, issues, issues_state: String::new(), error: None, needs, connected: true, settings }
 }
 
 fn hex(c: Color, default: &str) -> String {

@@ -34,21 +34,23 @@ All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
 
 ## Views
 
-- **Missions**: sections Needs you, In flight, Done (closed out). Each row shows the stage pill,
-  the agents' states (spinner working, ◆ asking, ✓ done, ○ idle), the repo, the PR with its CI,
-  the round, and what it needs. The detail shows a lifecycle pipeline (`Draft → Build → Review →
-  Verdicts → Fix → Ready`), an action callout when attention is needed, the PR, both agents and
-  their messages, the worktree, the brief, open findings with a breakdown bar and verdicts, and
-  the log.
-- **Agents**: per session (this one first), each agent and the PRs it created, with a column pill
-  each. Agents that ask come first, the one that has waited longest first.
-- **Triage**: issues from settings' `triage` searches, loaded when the view first opens and with `R`.
+- **Missions**: sections Needs you, In flight, Done (closed out; displayed as **Merged** when the
+  PR merged, else **Closed out**). Each row shows the stage pill, the repo, the PR with its labeled
+  CI status (`CI ✓`, `CI ✗`, `CI …`), the round (`rN`), and one clear state (what needs you, or the
+  active agent). The detail shows a repeating-loop stepper (`Brief ── Build ── Review / Verdicts /
+  Fixing rN ↻ ── Ready / Merged / Closed out`), an action callout when attention is needed (without
+  repeating the stage pill or round), the PR, both agents and their messages, the worktree, the
+  brief, open findings with a breakdown bar and verdicts, and the log.
+- **Agents**: per session (this one first), each agent and the PRs it created, with labeled CI and
+  a column pill each. Agents that ask come first, the one that has waited longest first.
+- **Triage**: issues from settings' `triage` searches, loaded when the view first opens and with `R`
+  (refresh).
 
 The layout is two panes from 100 columns. Below that it shows one: the list, or with Enter the
 detail (Esc returns). Surfaces use four dark tones (canvas, panel, elevated modal over a dimmed
 backdrop scrim, and full-width selection highlight with a fixed two-column left gutter so moving
-selection never shifts row text). The footer adapts to terminal width and keeps `? help` pinned
-right.
+selection never shifts row text). The footer follows the selection—showing only keys that apply to
+the selected item—adapts to terminal width, and keeps `? help` pinned right.
 
 At startup `rexo` probes Kitty graphics protocol support (`a=q`) with a short timeout. When the
 terminal answers `OK` (Rex / libghostty does), `src/graphics.rs` uploads small procedural RGBA
@@ -65,7 +67,7 @@ block), PR, round, the head last reviewed, verdicts by thread id, who it's waiti
 
 **Stage**, from `mission::status`, first match wins:
 
-1. Closed out: **Closed**.
+1. Closed out: **Closed** (shown in the UI as **Merged** when the PR merged, else **Closed out**).
 2. Not dispatched: **Draft**, needs "Dispatch it".
 3. No PR: **Building**. It needs you when the implementer asks, or when its pane is gone.
 4. PR merged: **Merged** ("Close it out"). PR closed: **Closed** ("close it out").
@@ -89,11 +91,13 @@ has been seen `working` and then `idle`, `done` or `error`. Then its PR threads 
 before the stage moves on. Codex sits idle for up to a minute before it starts, so idle alone means
 nothing.
 
-**New mission**: title and repo (`owner/name`) are needed. The branch is `<issue number>-<slug>`,
-`<ticket key>-<slug>`, or `<slug>`. The worktree is `<worktrees>/<repo name>/<branch>`. The clone is
-from `repos`, else `<code dir>/<name>` whose `origin` is the repo. The base is `origin/HEAD`, else
-`main`. The brief has Why (the issue body), Work, Done when and the rules (`briefs/_rules.md`,
-written with defaults the first time). Then it opens in the editor, and dispatching it is confirmed.
+**New mission**: title and repo (`owner/name`) are needed. The reviewer is picked automatically
+from another model family than the implementer (marked `auto · other family` in the form until
+changed manually). The branch is `<issue number>-<slug>`, `<ticket key>-<slug>`, or `<slug>`. The
+worktree is `<worktrees>/<repo name>/<branch>`. The clone is from `repos`, else `<code dir>/<name>`
+whose `origin` is the repo. The base is `origin/HEAD`, else `main`. The brief has Why (the issue
+body), Work, Done when and the rules (`briefs/_rules.md`, written with defaults the first time).
+Then it opens in the editor, and dispatching it is confirmed.
 
 **Dispatch**: refuses an existing worktree path; `git fetch origin <base>`, `git worktree add -b
 <branch> <path> origin/<base>`, then `rex run` in a new window of the session, labelled with the
@@ -108,12 +112,13 @@ The first round starts the reviewer in a split below the implementer (a new wind
 is gone). Later rounds prompt the same reviewer to review the changes since the last reviewed
 commit. Each round records the head it reviews. If starting fails, the round is undone.
 
-**Verdicts**: findings are the PR's unresolved review threads, whoever wrote them. Each gets Keep
-(fix it, optional note) or Drop (with a reason). Sending a round needs a verdict on every open
-finding; it sends the ones not sent yet, as one message (`rounds::round_message`). Fix these, and
-for the dropped ones, reply with the reason and resolve. Then rerun checks, push, reply on fixed
-threads with the commit, resolve, and end with READY. It refuses while the implementer asks
-something. A round sent before any review mission control started counts as round 1.
+**Verdicts**: findings are the PR's unresolved review threads, whoever wrote them. Each gets **fix**
+(`y`, optional note; serialized as `keep` in `missions.json`) or **drop** (`n`, with a reason).
+Sending a round needs a verdict on every open finding; it sends the ones not sent yet, as one
+message (`rounds::round_message`). Fix these, and for the dropped ones, reply with the reason and
+resolve. Then rerun checks, push, reply on fixed threads with the commit, resolve, and end with
+READY. It refuses while the implementer asks something. A round sent before any review mission
+control started counts as round 1.
 
 **Close out** (confirmed): closes both panes, then `git worktree remove` (never forced, so a dirty
 worktree stays and says so). Then `git branch -D` when the PR merged, else `-d`, which keeps
