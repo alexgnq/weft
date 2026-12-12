@@ -319,11 +319,23 @@ impl Core {
             tokio::select! {
                 Some(c) = events.recv() => match c {
                     Change::Lost(why) => {
+                        crate::timing::mark("rex_event", "lost");
                         self.connected = false;
                         self.error = Some(format!("Lost Rex: {why}"));
                         self.publish();
                     }
-                    _ => { self.connected = true; pending.get_or_insert(Instant::now() + DEBOUNCE); }
+                    other => {
+                        if crate::timing::enabled() {
+                            let tag = match &other {
+                                Change::World => "world",
+                                Change::Status(..) => "status",
+                                Change::Lost(_) => "lost",
+                            };
+                            crate::timing::mark("rex_event", tag);
+                        }
+                        self.connected = true;
+                        pending.get_or_insert(Instant::now() + DEBOUNCE);
+                    }
                 },
                 _ = debounce => { pending = None; self.refresh().await; }
                 Some(cmd) = cmds.recv() => { self.command(cmd).await; self.publish(); }
@@ -409,8 +421,12 @@ impl Core {
 
     /// Reads Rex, then each terminal whose status changed, and moves missions along.
     async fn refresh(&mut self) {
+        let t_world = if crate::timing::enabled() { Some(Instant::now()) } else { None };
         match self.rex.world().await {
             Ok(w) => {
+                if let Some(t) = t_world {
+                    crate::timing::mark("world", &format!("dur_us={} sessions={}", t.elapsed().as_micros(), w.sessions.len()));
+                }
                 self.world = w;
                 self.connected = true;
                 if self.error.as_deref().is_some_and(|e| e.starts_with("Lost Rex") || e.starts_with("Rex:")) {
@@ -1257,6 +1273,10 @@ impl Core {
             })
             .collect();
         needs += missions.iter().filter(|m| m.status.needs.is_some() && m.status.stage != Stage::Closed && m.status.stage != Stage::Draft).count();
+        if crate::timing::enabled() {
+            let pane_count: usize = sessions.iter().map(|s| s.groups.len()).sum();
+            crate::timing::mark("publish", &format!("connected={} sessions={} groups={} needs={}", self.connected, sessions.len(), pane_count, needs));
+        }
         let _ = self.view.send(View {
             own_session: own,
             sessions,

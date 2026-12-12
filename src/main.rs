@@ -10,6 +10,7 @@ mod mission;
 mod rex;
 mod rounds;
 mod settings;
+mod timing;
 mod ui;
 mod urls;
 
@@ -64,6 +65,8 @@ fn edit(editor: &str, path: &str) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    timing::init();
+    timing::mark("start", "");
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--version" | "-V") => {
@@ -78,6 +81,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Some("--demo") => return run_demo().await,
+        Some("--bench") => return run_bench(),
         Some(_) => {
             println!("{USAGE}");
             return Ok(());
@@ -106,22 +110,49 @@ async fn main() -> Result<()> {
     let mut events = EventStream::new();
     let mut frame = tokio::time::interval(Duration::from_millis(120));
     let mut reported: Option<usize> = None;
+    let mut reason = "init";
     let result: Result<()> = async {
         loop {
+            let t_draw = if timing::enabled() { Some(std::time::Instant::now()) } else { None };
             terminal.draw(|f| ui::draw(f, &mut app))?;
+            if let Some(t) = t_draw {
+                timing::mark("draw", &format!("reason={reason} connected={} dur_us={}", app.view.connected, t.elapsed().as_micros()));
+            }
             if reported != Some(app.view.needs) {
                 reported = Some(app.view.needs);
                 report(app.view.needs);
             }
             tokio::select! {
-                Some(ev) = events.next() => if let Event::Key(k) = ev? {
-                    if k.kind != KeyEventKind::Release {
+                Some(ev) = events.next() => match ev? {
+                    Event::Key(k) if k.kind != KeyEventKind::Release => {
+                        if timing::enabled() {
+                            timing::mark("key", &format!("{:?}", k.code));
+                        }
+                        reason = "key";
                         app.on_key(k);
                     }
+                    Event::Resize(..) => { reason = "resize"; }
+                    _ => { reason = "event"; }
                 },
-                Ok(()) = view.changed() => { app.view = view.borrow_and_update().clone(); }
-                Some(m) = msgs.recv() => app.on_msg(m),
-                _ = frame.tick() => {}
+                Ok(()) = view.changed() => {
+                    app.view = view.borrow_and_update().clone();
+                    reason = "view";
+                }
+                Some(m) = msgs.recv() => {
+                    if timing::enabled() {
+                        let tag = match &m {
+                            engine::UiMsg::Question { .. } => "question",
+                            engine::UiMsg::Preview { .. } => "preview",
+                            engine::UiMsg::Info(_) => "info",
+                            engine::UiMsg::Error(_) => "error",
+                            engine::UiMsg::Edit { .. } => "edit",
+                        };
+                        timing::mark("ui_msg", tag);
+                    }
+                    reason = "msg";
+                    app.on_msg(m);
+                }
+                _ = frame.tick() => { reason = "tick"; }
             }
             if let Some(o) = app.outside.take() {
                 if view.has_changed().unwrap_or(false) {
@@ -209,6 +240,44 @@ fn demo_verb(c: &Cmd) -> &'static str {
         Cmd::Verdict { .. } => "record the verdict",
         _ => "do that",
     }
+}
+
+/// Repeatable microbenchmark of `on_key` + `ui::draw` on `demo::view()` (no Rex or GitHub).
+fn run_bench() -> Result<()> {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(tx);
+    app.view = demo::view();
+    let mut term = Terminal::new(TestBackend::new(140, 40))?;
+    let keys = [
+        KeyCode::Char('j'),
+        KeyCode::Char('k'),
+        KeyCode::Char('2'),
+        KeyCode::Char('j'),
+        KeyCode::Char('3'),
+        KeyCode::Char('1'),
+        KeyCode::Char('n'),
+        KeyCode::Esc,
+    ];
+    // Warmup
+    for &c in &keys {
+        app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+        term.draw(|f| ui::draw(f, &mut app))?;
+    }
+    let iters = 1000usize;
+    let t0 = std::time::Instant::now();
+    for i in 0..iters {
+        let c = keys[i % keys.len()];
+        app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+        term.draw(|f| ui::draw(f, &mut app))?;
+    }
+    let dt = t0.elapsed();
+    let us_per = dt.as_secs_f64() * 1e6 / iters as f64;
+    println!("demo key+draw (140x40, {iters} iters): {us_per:.1} us/frame ({:.1} ms total)", dt.as_secs_f64() * 1e3);
+    Ok(())
 }
 
 #[cfg(test)]
