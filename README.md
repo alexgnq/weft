@@ -4,20 +4,33 @@ Run coding agents in [Rex](https://www.superlogical.com/rex/) with `rexo`. One a
 change in its own worktree. Another reviews the PR. You choose which findings to fix and when
 to merge.
 
+![Changes: one track per change, with review passes and CI as strands](docs/changes.png)
+
 **Changes** shows one track per change. Follow the upper strand for review passes and the
 lower one for CI. A green check and a pending decision can appear together. The strands meet
 at Ready. Press Space for the activity timeline, agent messages and findings.
+
+![Agents: every coding agent in every Rex session](docs/agents.png)
 
 **Agents** groups the panes by Rex session. The time beside each status tells you how long
 the agent has been in that state. Agents waiting for an answer come first. Press `a` to
 answer without switching panes. Rex's sidebar also shows how many things need you.
 
 **Issues** lists the GitHub issues from your searches. Press Enter to draft a change from one.
+The draft shows the issue, the branch, the builder and reviewer pair, and a preview of the
+change's strand.
+
+![New change: the issue beside the builder and reviewer pair](docs/new-change.png)
 
 Press `i` in any view or click the **N need you** badge to open **Inbox**. It puts the oldest
 request first across all Rex sessions. Answer a question, decide on findings or check a failed
 build without switching tabs. When a request clears, the next one takes its place. An empty
 Inbox shows what's still running. Esc takes you back to the item you left.
+
+![Inbox: everything that needs you, oldest first](docs/inbox.png)
+
+The screenshots use `rexo --demo`, which shows made-up changes and agents without touching Rex or
+GitHub.
 
 ## Needs
 
