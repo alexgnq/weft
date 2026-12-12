@@ -90,16 +90,7 @@ async fn main() -> Result<()> {
     }
     let dir = settings::dir();
     let (settings, problem) = settings::Settings::load(&dir);
-    let gh = match &settings.github_user {
-        Some(u) => match github::Gh::token_for(u).await {
-            Ok(t) => github::Gh { token: Some(t) },
-            Err(e) => {
-                eprintln!("{e}");
-                github::Gh::default()
-            }
-        },
-        None => github::Gh::default(),
-    };
+    let gh = github::Gh::for_user(settings.github_user.clone());
     let editor = settings.editor();
     let (tx, mut view, mut msgs) = Core::start(settings, dir, gh);
     let mut app = App::new(tx.clone());

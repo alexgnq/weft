@@ -22,11 +22,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 
 const ACTIVE: Duration = Duration::from_secs(30);
 const SETTLED: Duration = Duration::from_secs(300);
 const FALLBACK: Duration = Duration::from_secs(20);
-const DEBOUNCE: Duration = Duration::from_millis(250);
+const DEBOUNCE: Duration = Duration::from_millis(40);
+const THREAD_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 const KEEP_MS: i64 = 14 * board::DAY_MS;
 const REJECTED_MS: i64 = 7 * board::DAY_MS;
 /// Part of the signature each terminal was last read at: raise it when reading finds more.
@@ -84,7 +86,7 @@ pub enum UiMsg {
     Edit { id: String, path: String },
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionView {
     pub id: String,
     pub short: String,
@@ -93,7 +95,7 @@ pub struct SessionView {
     pub older: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MissionView {
     pub m: Mission,
     pub status: Status,
@@ -103,7 +105,7 @@ pub struct MissionView {
     pub reviewer: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     pub own_session: Option<String>,
     pub sessions: Vec<SessionView>,
@@ -171,11 +173,14 @@ pub struct Core {
     worked: HashSet<(String, Waiting)>,
     /// Missions whose threads are being read.
     fetching: HashSet<String>,
+    /// Backoff deadline after a failed `fetch_threads` call, per mission.
+    thread_retry_after: HashMap<String, Instant>,
     world: World,
     issues: Vec<Issue>,
     issues_state: String,
     error: Option<String>,
     connected: bool,
+    initialized: bool,
     next_github: Option<Instant>,
     asking: bool,
     dirty_saved: bool,
@@ -201,25 +206,90 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     Ok(())
 }
 
-/// The branch a folder's checkout is on, from its HEAD file: "HEAD" when detached, None outside a repo.
-pub fn read_branch(cwd: &Path) -> Option<String> {
+/// Finds the git directory (`.git` dir or worktree `gitdir:`) for `cwd`.
+fn find_gitdir(cwd: &Path) -> Option<PathBuf> {
     let mut dir = Some(cwd);
     while let Some(d) = dir {
         let dotgit = d.join(".git");
-        let gitdir = if dotgit.is_dir() {
-            Some(dotgit)
-        } else if let Ok(t) = std::fs::read_to_string(&dotgit) {
-            t.lines().find_map(|l| l.strip_prefix("gitdir:")).map(|g| d.join(g.trim()))
-        } else {
-            None
-        };
-        if let Some(g) = gitdir {
-            let head = std::fs::read_to_string(g.join("HEAD")).ok()?;
-            return Some(head.trim().strip_prefix("ref: refs/heads/").unwrap_or("HEAD").to_string());
+        if dotgit.is_dir() {
+            return Some(dotgit);
+        }
+        if let Ok(t) = std::fs::read_to_string(&dotgit) {
+            if let Some(g) = t.lines().find_map(|l| l.strip_prefix("gitdir:")) {
+                return Some(d.join(g.trim()));
+            }
         }
         dir = d.parent();
     }
     None
+}
+
+/// The branch a folder's checkout is on, from its HEAD file: "HEAD" when detached, None outside a repo.
+pub fn read_branch(cwd: &Path) -> Option<String> {
+    let g = find_gitdir(cwd)?;
+    let head = std::fs::read_to_string(g.join("HEAD")).ok()?;
+    Some(head.trim().strip_prefix("ref: refs/heads/").unwrap_or("HEAD").to_string())
+}
+
+/// Parses `origin`'s GitHub `"owner/name"` from git config text.
+/// Returns `None` if the config uses `[include]`/`[includeIf]` or `[url "..."]` rules that need `git`.
+pub fn parse_git_config_origin(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    let mut origin = String::new();
+    for raw in config.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let inner = line[1..line.len() - 1].trim();
+            let low = inner.to_ascii_lowercase();
+            if low.starts_with("include") || low.starts_with("url ") || low.starts_with("url\t") {
+                return None;
+            }
+            in_origin = if let Some(rest) = inner.strip_prefix("remote").or_else(|| inner.strip_prefix("REMOTE")) {
+                rest.trim() == "\"origin\""
+            } else {
+                false
+            };
+            continue;
+        }
+        if in_origin {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("url") {
+                    let v = v.trim().trim_matches('"');
+                    origin = urls::parse_remote(v).unwrap_or_default();
+                }
+            }
+        }
+    }
+    Some(origin)
+}
+
+/// Reads `origin`'s `"owner/name"` directly from `.git/config` (handling worktree `commondir`).
+/// Returns `Some("")` when `cwd` is outside a git repo or has no GitHub origin, and `None` when
+/// `git` should be consulted (e.g. `[include]` or unreadable config).
+pub fn read_origin_remote(cwd: &Path) -> Option<String> {
+    let Some(g) = find_gitdir(cwd) else {
+        return Some(String::new());
+    };
+    let config_path = match std::fs::read_to_string(g.join("commondir")) {
+        Ok(rel) if !rel.trim().is_empty() => g.join(rel.trim()).join("config"),
+        _ => g.join("config"),
+    };
+    let text = std::fs::read_to_string(&config_path).ok()?;
+    parse_git_config_origin(&text)
+}
+
+async fn resolve_remote(cwd: &str) -> String {
+    if let Some(r) = read_origin_remote(Path::new(cwd)) {
+        return r;
+    }
+    git(cwd, &["remote", "get-url", "origin"])
+        .await
+        .ok()
+        .and_then(|r| urls::parse_remote(&r))
+        .unwrap_or_default()
 }
 
 async fn git(dir: &str, args: &[&str]) -> Result<String> {
@@ -243,10 +313,9 @@ pub async fn find_clone(settings: &Settings, repo: &str) -> Result<String> {
             continue;
         }
         let p = p.to_string_lossy().to_string();
-        if let Ok(r) = git(&p, &["remote", "get-url", "origin"]).await {
-            if urls::parse_remote(&r).is_some_and(|r| r.eq_ignore_ascii_case(repo)) {
-                return Ok(p);
-            }
+        let r = resolve_remote(&p).await;
+        if !r.is_empty() && r.eq_ignore_ascii_case(repo) {
+            return Ok(p);
         }
     }
     bail!("No clone of {repo} in {}. Clone it there, or add it under \"repos\" in settings.json", settings.code_dirs.join(", "))
@@ -274,11 +343,13 @@ impl Core {
             since: HashMap::new(),
             worked: HashSet::new(),
             fetching: HashSet::new(),
+            thread_retry_after: HashMap::new(),
             world: World::default(),
             issues: Vec::new(),
             issues_state: "Not loaded yet".into(),
             error: None,
             connected: false,
+            initialized: false,
             next_github: Some(Instant::now()),
             asking: false,
             dirty_saved: false,
@@ -295,6 +366,16 @@ impl Core {
     }
 
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>, mut internal: mpsc::UnboundedReceiver<Internal>) {
+        // Warm up the configured githubUser token in the background without blocking startup.
+        if self.settings.github_user.is_some() {
+            let gh = self.gh.clone();
+            let ui = self.ui.clone();
+            tokio::spawn(async move {
+                if let Err(e) = gh.ensure_token().await {
+                    let _ = ui.send(UiMsg::Error(e.to_string()));
+                }
+            });
+        }
         let (ev_tx, mut events) = mpsc::unbounded_channel();
         let rex = self.rex.clone();
         // The event stream, restarted a few seconds after it ends.
@@ -307,8 +388,8 @@ impl Core {
         });
         self.refresh().await;
         let mut pending: Option<Instant> = None;
-        let mut fallback = tokio::time::interval(FALLBACK);
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut fallback = tokio::time::interval_at(tokio::time::Instant::now() + FALLBACK, FALLBACK);
+        fallback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let debounce = async {
                 match pending {
@@ -316,34 +397,193 @@ impl Core {
                     None => std::future::pending().await,
                 }
             };
-            tokio::select! {
-                Some(c) = events.recv() => match c {
-                    Change::Lost(why) => {
-                        crate::timing::mark("rex_event", "lost");
-                        self.connected = false;
-                        self.error = Some(format!("Lost Rex: {why}"));
-                        self.publish();
-                    }
-                    other => {
-                        if crate::timing::enabled() {
-                            let tag = match &other {
-                                Change::World => "world",
-                                Change::Status(..) => "status",
-                                Change::Lost(_) => "lost",
-                            };
-                            crate::timing::mark("rex_event", tag);
-                        }
-                        self.connected = true;
-                        pending.get_or_insert(Instant::now() + DEBOUNCE);
-                    }
-                },
-                _ = debounce => { pending = None; self.refresh().await; }
-                Some(cmd) = cmds.recv() => { self.command(cmd).await; self.publish(); }
-                Some(msg) = internal.recv() => { self.internal(msg); self.advance(); self.save(); self.publish(); }
-                _ = fallback.tick() => { self.refresh().await; }
-                _ = tick.tick() => {
-                    if self.next_github.is_some_and(|t| Instant::now() >= t) && !self.asking { self.ask_github(); }
+            let github_due = async {
+                match self.next_github {
+                    Some(at) if !self.asking => tokio::time::sleep_until(at.into()).await,
+                    _ => std::future::pending().await,
                 }
+            };
+            tokio::select! {
+                Some(c) = events.recv() => {
+                    self.handle_change(c, &mut pending).await;
+                }
+                _ = debounce => { pending = None; self.refresh().await; }
+                Some(cmd) = cmds.recv() => { self.command(cmd).await; self.publish(None); }
+                Some(msg) = internal.recv() => { self.internal(msg); self.advance(); self.save(); self.publish(None); }
+                _ = fallback.tick() => { self.refresh().await; }
+                _ = github_due => { self.ask_github(); }
+            }
+        }
+    }
+
+    async fn handle_change(&mut self, c: Change, pending: &mut Option<Instant>) {
+        if crate::timing::enabled() {
+            let tag = match &c {
+                Change::World => "world",
+                Change::Status { .. } => "status",
+                Change::StatusRemoved { .. } => "status_removed",
+                Change::Title { .. } => "title",
+                Change::Process { .. } => "process",
+                Change::BlockClosed { .. } => "block_closed",
+                Change::Lost(_) => "lost",
+            };
+            crate::timing::mark("rex_event", tag);
+        }
+        match c {
+            Change::Lost(why) => {
+                self.rex.reset_worker().await;
+                self.connected = false;
+                self.error = Some(format!("Lost Rex: {why}"));
+                self.publish(None);
+            }
+            Change::World => {
+                self.connected = true;
+                pending.get_or_insert(Instant::now() + DEBOUNCE);
+            }
+            Change::Title { ref block, .. } => {
+                self.connected = true;
+                let bid = block.clone();
+                let old_name = self.world.block(&bid).map(|(_, b)| {
+                    let app = board::agent_of(b).map(|a| a.app);
+                    board::name_of(b, app.as_deref())
+                });
+                if !self.world.apply(&c) {
+                    pending.get_or_insert(Instant::now() + DEBOUNCE);
+                    return;
+                }
+                let updated = self.world.block(&bid).map(|(_, b)| {
+                    let a = board::agent_of(b);
+                    let app = a.as_ref().map(|x| x.app.clone());
+                    let name = board::name_of(b, app.as_deref());
+                    (a.is_some(), name, app)
+                });
+                let Some((is_agent, new_name, app)) = updated else { return };
+                // Spinner-only title changes clean to the same name: skip work and redraw.
+                if old_name.as_deref() == Some(new_name.as_str()) {
+                    return;
+                }
+                if is_agent {
+                    let next = (new_name, app);
+                    if self.saved.names.get(&bid) != Some(&next) {
+                        self.saved.names.insert(bid, next);
+                        self.dirty_saved = true;
+                    }
+                }
+                self.save();
+                self.publish(None);
+            }
+            Change::BlockClosed { ref block, .. } => {
+                self.connected = true;
+                let bid = block.clone();
+                if !self.world.apply(&c) {
+                    pending.get_or_insert(Instant::now() + DEBOUNCE);
+                    return;
+                }
+                self.since.remove(&bid);
+                self.advance();
+                self.save();
+                self.publish(None);
+            }
+            Change::Status { ref block, .. } | Change::StatusRemoved { ref block, .. } | Change::Process { ref block, .. } => {
+                self.connected = true;
+                let bid = block.clone();
+                if !self.world.apply(&c) {
+                    pending.get_or_insert(Instant::now() + DEBOUNCE);
+                    return;
+                }
+                self.apply_block_update(&bid).await;
+            }
+        }
+    }
+
+    /// Processes an in-memory update to one block (status/process change): updates names,
+    /// tracks mission work transitions, resolves remote if new cwd, captures only this block
+    /// if its read signature changed and it isn't working, then advances, saves, and publishes.
+    async fn apply_block_update(&mut self, bid: &str) {
+        let info = self.world.block(bid).and_then(|(s, b)| {
+            if !b.terminal || Some(&b.id) == self.own_block.as_ref() {
+                return None;
+            }
+            let agent = board::agent_of(b);
+            let state = agent.as_ref().map(|a| a.state.clone());
+            let app = agent.as_ref().map(|a| a.app.clone());
+            let name = board::name_of(b, app.as_deref());
+            let cwd = b.process.as_ref().and_then(|p| p.cwd.clone());
+            let at = b.records.iter().map(|r| r.updated_at.clone()).max().unwrap_or_default();
+            Some((s.id.clone(), b.id.clone(), b.local, state, app, name, cwd, at))
+        });
+        let Some((sid, bid, local, state, app, name, cwd, at)) = info else {
+            self.publish(None);
+            return;
+        };
+        if state.is_some() {
+            let next = (name, app);
+            if self.saved.names.get(&bid) != Some(&next) {
+                self.saved.names.insert(bid.clone(), next);
+                self.dirty_saved = true;
+            }
+            if local {
+                if let Some(c) = cwd.as_deref() {
+                    if !self.saved.remotes.contains_key(c) {
+                        let r = resolve_remote(c).await;
+                        self.saved.remotes.insert(c.to_string(), r);
+                        self.dirty_saved = true;
+                    }
+                }
+            }
+        }
+        self.note_work_for(&bid, state.as_deref());
+        if local && state.as_deref() != Some("working") {
+            let word = match state.as_deref() { Some("done") => "idle", s => s.unwrap_or("") };
+            let sig = format!("{READ_VERSION}|{word}|{at}");
+            let first = !self.saved.sigs.contains_key(&bid);
+            if self.saved.sigs.get(&bid) != Some(&sig) {
+                self.saved.sigs.insert(bid.clone(), sig);
+                self.dirty_saved = true;
+                let lines = if first { FIRST_LINES } else { LATER_LINES };
+                if let Ok(text) = self.rex.capture(&sid, &bid, lines).await {
+                    let owners = self.session_owners(&sid);
+                    self.ingest_capture(&sid, &bid, &text, &owners);
+                    self.next_github = Some(Instant::now());
+                }
+            }
+        }
+        self.advance();
+        self.save();
+        self.publish(None);
+    }
+
+    fn session_owners(&self, sid: &str) -> Vec<String> {
+        let Some(s) = self.world.sessions.iter().find(|s| s.id == sid) else { return Vec::new() };
+        s.blocks
+            .iter()
+            .filter_map(|b| b.process.as_ref().and_then(|p| p.cwd.as_ref()))
+            .filter_map(|c| self.saved.remotes.get(c))
+            .filter(|r| !r.is_empty())
+            .filter_map(|r| r.split('/').next().map(String::from))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    fn ingest_capture(&mut self, sid: &str, bid: &str, text: &str, owners: &[String]) {
+        for url in urls::pr_refs(text, owners) {
+            self.remember(sid, &url, bid, false);
+        }
+        for url in urls::created_links(text) {
+            if let Some(e) = self.saved.found.get_mut(sid).and_then(|f| f.get_mut(&url)) {
+                if e.creator.is_none() {
+                    e.creator = Some(bid.to_string());
+                    self.dirty_saved = true;
+                }
+            }
+        }
+        // A mission's implementer that says READY <url> has opened its PR.
+        if let Some(url) = urls::ready_link(text) {
+            if let Some(m) = self.missions.iter_mut().find(|m| m.implementer.block.as_deref() == Some(bid) && m.pr.is_none()) {
+                m.pr = Some(url.clone());
+                m.log.push(Note { at: now_ms(), text: format!("PR opened: {url}") });
+                self.dirty_missions = true;
             }
         }
     }
@@ -436,7 +676,7 @@ impl Core {
             Err(e) => {
                 self.connected = false;
                 self.error = Some(format!("Rex: {e}"));
-                self.publish();
+                self.publish(None);
                 return;
             }
         }
@@ -459,12 +699,12 @@ impl Core {
             .filter(|c| !self.saved.remotes.contains_key(c))
             .collect();
         for cwd in cwds {
-            let r = git(&cwd, &["remote", "get-url", "origin"]).await.ok().and_then(|r| urls::parse_remote(&r)).unwrap_or_default();
+            let r = resolve_remote(&cwd).await;
             self.saved.remotes.insert(cwd, r);
             self.dirty_saved = true;
         }
-        // Read a terminal when its program's status changed and it isn't working.
-        let mut read_any = false;
+        // Collect every terminal whose program's status changed and isn't working.
+        let mut to_capture: Vec<(String, String, usize, Vec<String>)> = Vec::new();
         for (sid, panes) in &by_session {
             let owners: Vec<String> = panes
                 .iter()
@@ -484,24 +724,26 @@ impl Core {
                 }
                 self.saved.sigs.insert(p.block.clone(), sig);
                 self.dirty_saved = true;
-                let Ok(text) = self.rex.capture(&p.block, if first { FIRST_LINES } else { LATER_LINES }).await else { continue };
-                read_any = true;
-                for url in urls::pr_refs(&text, &owners) {
-                    self.remember(sid, &url, &p.block, false);
+                to_capture.push((sid.clone(), p.block.clone(), if first { FIRST_LINES } else { LATER_LINES }, owners.clone()));
+            }
+        }
+        // On cold start, publish the live world immediately before scanning scrollbacks.
+        if !self.initialized && !to_capture.is_empty() {
+            self.publish(Some(&by_session));
+        }
+        self.initialized = true;
+        let mut read_any = false;
+        if !to_capture.is_empty() {
+            let t_cap = if crate::timing::enabled() { Some(Instant::now()) } else { None };
+            let req: Vec<(String, String, usize)> = to_capture.iter().map(|(s, b, l, _)| (s.clone(), b.clone(), *l)).collect();
+            if let Ok(results) = self.rex.capture_many(&req).await {
+                if let Some(t) = t_cap {
+                    crate::timing::mark("capture_many", &format!("count={} dur_us={}", req.len(), t.elapsed().as_micros()));
                 }
-                for url in urls::created_links(&text) {
-                    if let Some(e) = self.saved.found.get_mut(sid).and_then(|f| f.get_mut(&url)) {
-                        if e.creator.is_none() {
-                            e.creator = Some(p.block.clone());
-                        }
-                    }
-                }
-                // A mission's implementer that says READY <url> has opened its PR.
-                if let Some(url) = urls::ready_link(&text) {
-                    if let Some(m) = self.missions.iter_mut().find(|m| m.implementer.block.as_deref() == Some(&p.block) && m.pr.is_none()) {
-                        m.pr = Some(url.clone());
-                        m.log.push(Note { at: now_ms(), text: format!("PR opened: {url}") });
-                        self.dirty_missions = true;
+                for ((sid, bid, _, owners), text) in to_capture.into_iter().zip(results) {
+                    if let Some(text) = text {
+                        read_any = true;
+                        self.ingest_capture(&sid, &bid, &text, &owners);
                     }
                 }
             }
@@ -511,7 +753,31 @@ impl Core {
         }
         self.advance();
         self.save();
-        self.publish();
+        self.publish(Some(&by_session));
+    }
+
+    fn note_work_for(&mut self, block: &str, state: Option<&str>) {
+        let mut finished = Vec::new();
+        for m in self.missions.iter().filter(|m| !m.closed_out) {
+            let Some(w) = m.waiting_on else { continue };
+            let mblock = match w { Waiting::Implementer => &m.implementer.block, Waiting::Reviewer => &m.reviewer.block };
+            if mblock.as_deref() != Some(block) {
+                continue;
+            }
+            let key = (m.id.clone(), w);
+            match state {
+                Some("working") => {
+                    self.worked.insert(key);
+                }
+                Some("idle" | "done" | "error") if self.worked.contains(&key) => finished.push((m.id.clone(), w)),
+                _ => {}
+            }
+        }
+        for (id, w) in finished {
+            self.worked.remove(&(id.clone(), w));
+            self.fetch_threads(&id, Some(w));
+            self.next_github = Some(Instant::now());
+        }
     }
 
     /// Learns which prompted agents have worked and stopped: they're done with what they were told.
@@ -623,23 +889,32 @@ impl Core {
             let mut by_branch = BTreeMap::new();
             let mut error = None;
             let n = urls.len().max(branches.len());
+            let mut set = JoinSet::new();
             let mut i = 0;
             while i < n {
-                let (u, b) = (&urls[i.min(urls.len())..(i + BATCH).min(urls.len())], &branches[i.min(branches.len())..(i + BATCH).min(branches.len())]);
-                if let Some(q) = crate::github::build_query(u, b) {
-                    match gh.graphql(&q).await {
-                        Ok(d) => {
-                            let (a, c) = crate::github::read_result(&d, u, b);
-                            info.extend(a);
-                            by_branch.extend(c);
-                        }
-                        Err(e) => {
-                            error = Some(e.to_string());
-                            break;
-                        }
-                    }
+                let u = urls[i.min(urls.len())..(i + BATCH).min(urls.len())].to_vec();
+                let b = branches[i.min(branches.len())..(i + BATCH).min(branches.len())].to_vec();
+                if let Some(q) = crate::github::build_query(&u, &b) {
+                    let gh = gh.clone();
+                    set.spawn(async move {
+                        gh.graphql(&q).await.map(|d| crate::github::read_result(&d, &u, &b))
+                    });
                 }
                 i += BATCH;
+            }
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok(Ok((a, c))) => {
+                        info.extend(a);
+                        by_branch.extend(c);
+                    }
+                    Ok(Err(e)) => {
+                        if error.is_none() {
+                            error = Some(e.to_string());
+                        }
+                    }
+                    Err(_) => {}
+                }
             }
             let _ = tx.send(Internal::Github { info, by_branch, error });
         });
@@ -679,10 +954,14 @@ impl Core {
                             }
                             self.saved.rejected.insert(url.clone(), now);
                             self.info.remove(&url);
+                            self.dirty_saved = true;
                         }
                         Some(p) if !p.open() => {
                             self.info.remove(&url);
-                            self.saved.closed.insert(url, p);
+                            if self.saved.closed.get(&url) != Some(&p) {
+                                self.saved.closed.insert(url, p);
+                                self.dirty_saved = true;
+                            }
                         }
                         Some(p) => {
                             // A head that moved, or threads that changed, on a mission's PR: read its threads.
@@ -696,7 +975,6 @@ impl Core {
                         }
                     }
                 }
-                self.dirty_saved = true;
                 let asks = self.branch_asks();
                 for (ask, pr) in by_branch {
                     for (a, who) in asks.iter().filter(|(a, _)| *a == ask) {
@@ -727,9 +1005,11 @@ impl Core {
                 self.fetching.remove(&id);
                 match threads {
                     Ok(t) => {
+                        self.thread_retry_after.remove(&id);
                         self.threads.insert(id.clone(), t);
                     }
                     Err(e) => {
+                        self.thread_retry_after.insert(id, Instant::now() + THREAD_RETRY_BACKOFF);
                         self.error = Some(format!("GitHub: review threads: {e}"));
                         return;
                     }
@@ -849,11 +1129,18 @@ impl Core {
         if !self.connected {
             return;
         }
-        // A mission with a PR and no threads read yet: read them.
+        // A mission with a PR and no threads read yet: read them (backing off after errors).
+        let now = Instant::now();
         let unread: Vec<String> = self
             .missions
             .iter()
-            .filter(|m| !m.closed_out && m.pr.is_some() && !self.threads.contains_key(&m.id) && !self.fetching.contains(&m.id))
+            .filter(|m| {
+                !m.closed_out
+                    && m.pr.is_some()
+                    && !self.threads.contains_key(&m.id)
+                    && !self.fetching.contains(&m.id)
+                    && !self.thread_retry_after.get(&m.id).is_some_and(|&at| now < at)
+            })
             .map(|m| m.id.clone())
             .collect();
         for id in unread {
@@ -920,6 +1207,7 @@ impl Core {
     async fn command(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Refresh => {
+                self.thread_retry_after.clear();
                 self.next_github = Some(Instant::now());
                 self.refresh().await;
             }
@@ -927,19 +1215,28 @@ impl Core {
                 self.issues_state = "Loading…".into();
                 let (gh, tx, queries) = (self.gh.clone(), self.internal_tx.clone(), self.settings.triage.clone());
                 tokio::spawn(async move {
-                    let mut all: Vec<Issue> = Vec::new();
-                    for q in queries {
-                        match gh.issues(&q).await {
-                            Ok(list) => {
-                                for i in list {
-                                    if !all.iter().any(|x| x.url == i.url) {
-                                        all.push(i);
-                                    }
-                                }
-                            }
-                            Err(e) => {
+                    let mut set = JoinSet::new();
+                    for (idx, q) in queries.into_iter().enumerate() {
+                        let gh = gh.clone();
+                        set.spawn(async move { (idx, gh.issues(&q).await) });
+                    }
+                    let mut parts: Vec<(usize, Vec<Issue>)> = Vec::new();
+                    while let Some(joined) = set.join_next().await {
+                        match joined {
+                            Ok((idx, Ok(list))) => parts.push((idx, list)),
+                            Ok((_, Err(e))) => {
                                 let _ = tx.send(Internal::Issues(Err(e.to_string())));
                                 return;
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    parts.sort_by_key(|(idx, _)| *idx);
+                    let mut all: Vec<Issue> = Vec::new();
+                    for (_, list) in parts {
+                        for i in list {
+                            if !all.iter().any(|x| x.url == i.url) {
+                                all.push(i);
                             }
                         }
                     }
@@ -953,9 +1250,9 @@ impl Core {
                 }
             }
             Cmd::Question { block } => {
-                let Some((_, b)) = self.world.block(&block) else { return self.err("That pane is gone") };
+                let Some((s, b)) = self.world.block(&block) else { return self.err("That pane is gone") };
                 let name = board::name_of(b, board::agent_of(b).as_ref().map(|a| a.app.as_str()));
-                match self.rex.capture(&b.id, 80).await {
+                match self.rex.capture(&s.id, &b.id, 80).await {
                     Ok(text) => {
                         let options = rounds::parse_options(&rounds::screen_tail(&text, 40));
                         let mut screen = rounds::screen_tail(&text, 28);
@@ -975,7 +1272,7 @@ impl Core {
                 let Some((s, b)) = self.world.block(&block) else { return self.err("That pane is gone") };
                 let (sid, bid) = (s.id.clone(), b.id.clone());
                 let r: Result<String> = async {
-                    let text = self.rex.capture(&bid, 80).await?;
+                    let text = self.rex.capture(&sid, &bid, 80).await?;
                     let options = rounds::parse_options(&rounds::screen_tail(&text, 40));
                     let keys = rounds::option_keys(&options, n).ok_or_else(|| anyhow!("Its choices changed: there's no {n} now"))?;
                     self.rex.keys(&sid, &bid, &keys).await?;
@@ -1007,7 +1304,7 @@ impl Core {
                 Ok((id, path)) => {
                     // The UI asks about the mission once the brief is edited: it must have it by then.
                     self.save();
-                    self.publish();
+                    self.publish(None);
                     let _ = self.ui.send(UiMsg::Edit { id, path });
                 }
                 Err(e) => self.err(e),
@@ -1247,10 +1544,13 @@ impl Core {
         }
     }
 
-    fn publish(&mut self) {
+    fn publish(&mut self, precomputed: Option<&[(String, Vec<Pane>)]>) {
         let now = now_ms();
         let own = self.own_session();
-        let mut panes = self.panes();
+        let mut panes = match precomputed {
+            Some(p) => p.to_vec(),
+            None => self.panes(),
+        };
         // Mission control's own session first.
         panes.sort_by_key(|(sid, _)| Some(sid) != own.as_ref());
         let mut sessions = Vec::new();
@@ -1269,15 +1569,22 @@ impl Core {
             .iter()
             .map(|m| {
                 let (pr, threads, i, r) = self.facts_of(m);
-                MissionView { status: self.status_of(m), m: m.clone(), pr, threads, implementer: i, reviewer: r }
+                let status = mission::status(
+                    m,
+                    &mission::Facts {
+                        pr: pr.as_ref(),
+                        threads: &threads,
+                        implementer: i.as_deref(),
+                        reviewer: r.as_deref(),
+                        auto_review: self.settings.auto_review,
+                        max_rounds: self.settings.max_rounds,
+                    },
+                );
+                MissionView { status, m: m.clone(), pr, threads, implementer: i, reviewer: r }
             })
             .collect();
         needs += missions.iter().filter(|m| m.status.needs.is_some() && m.status.stage != Stage::Closed && m.status.stage != Stage::Draft).count();
-        if crate::timing::enabled() {
-            let pane_count: usize = sessions.iter().map(|s| s.groups.len()).sum();
-            crate::timing::mark("publish", &format!("connected={} sessions={} groups={} needs={}", self.connected, sessions.len(), pane_count, needs));
-        }
-        let _ = self.view.send(View {
+        let next = View {
             own_session: own,
             sessions,
             missions,
@@ -1287,7 +1594,23 @@ impl Core {
             needs,
             connected: self.connected,
             settings: self.settings.clone(),
+        };
+        let sent = self.view.send_if_modified(|cur| {
+            if *cur == next {
+                false
+            } else {
+                *cur = next;
+                true
+            }
         });
+        if sent && crate::timing::enabled() {
+            let cur = self.view.borrow();
+            let pane_count: usize = cur.sessions.iter().map(|s| s.groups.len()).sum();
+            crate::timing::mark(
+                "publish",
+                &format!("connected={} sessions={} groups={} needs={}", cur.connected, cur.sessions.len(), pane_count, cur.needs),
+            );
+        }
     }
 }
 
@@ -1315,6 +1638,41 @@ mod tests {
         std::fs::write(d.join("gitdir/HEAD"), "abc123\n").unwrap();
         assert_eq!(read_branch(&wt).as_deref(), Some("HEAD"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn reads_origin_remote_from_repo_and_worktree_config() {
+        let d = std::env::temp_dir().join(format!("rexo-remote-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        // Normal repo
+        let repo = d.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(
+            repo.join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = git@github.com:acme/billing-api.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+        )
+        .unwrap();
+        assert_eq!(read_origin_remote(&repo).as_deref(), Some("acme/billing-api"));
+
+        // Worktree referencing commondir
+        let wt_gitdir = repo.join(".git/worktrees/feat");
+        let wt = d.join("wt/sub");
+        std::fs::create_dir_all(&wt_gitdir).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(d.join("wt/.git"), format!("gitdir: {}\n", wt_gitdir.display())).unwrap();
+        assert_eq!(read_origin_remote(&wt).as_deref(), Some("acme/billing-api"));
+
+        // Include or url.insteadOf falls back to None (consult git)
+        assert_eq!(parse_git_config_origin("[include]\n\tpath = extra\n[remote \"origin\"]\n\turl = https://github.com/acme/web\n"), None);
+        assert_eq!(parse_git_config_origin("[url \"ssh://git@github.com/\"]\n\tinsteadOf = https://github.com/\n"), None);
+
+        // Non-repo returns Some("") without needing git
+        let plain = d.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(read_origin_remote(&plain).as_deref(), Some(""));
+
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

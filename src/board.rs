@@ -52,7 +52,7 @@ pub fn agent_of(b: &Block) -> Option<Record> {
     let mut records: Vec<&Record> =
         if shell { vec![] } else { b.records.iter().filter(|r| !r.app.is_empty() && r.app != SELF_APP).collect() };
     if records.is_empty() {
-        return known.map(|app| Record { app, state: "idle".into(), msg: None, updated_at: String::new() });
+        return known.map(|app| Record { id: String::new(), app, state: "idle".into(), msg: None, updated_at: String::new() });
     }
     // The record that matters most: one that asks, then one that failed, then one that works.
     records.sort_by(|a, b| rank(&b.state).cmp(&rank(&a.state)).then(b.updated_at.cmp(&a.updated_at)));
@@ -427,11 +427,11 @@ mod tests {
         assert_eq!(agent_of(&b).unwrap().app, "codex");
         assert_eq!(name_of(&b, Some("codex")), "Fixing login");
         b.process = Some(Process { name: "zsh".into(), ..Default::default() });
-        b.records = vec![Record { app: "claude-code".into(), state: "done".into(), msg: None, updated_at: "t".into() }];
+        b.records = vec![Record { id: String::new(), app: "claude-code".into(), state: "done".into(), msg: None, updated_at: "t".into() }];
         assert_eq!(agent_of(&b), None);
         b.process = Some(Process { name: "2.1.346".into(), ..Default::default() });
-        b.records.push(Record { app: "claude-code".into(), state: "blocked".into(), msg: Some("Allow?".into()), updated_at: "s".into() });
-        b.records.push(Record { app: SELF_APP.into(), state: "blocked".into(), msg: None, updated_at: "z".into() });
+        b.records.push(Record { id: "a".into(), app: "claude-code".into(), state: "blocked".into(), msg: Some("Allow?".into()), updated_at: "s".into() });
+        b.records.push(Record { id: "b".into(), app: SELF_APP.into(), state: "blocked".into(), msg: None, updated_at: "z".into() });
         let a = agent_of(&b).unwrap();
         assert_eq!((a.app.as_str(), a.state.as_str()), ("claude-code", "blocked"));
         assert_eq!(clean("[ ! ] Codex"), "Codex");

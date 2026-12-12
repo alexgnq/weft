@@ -9,8 +9,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::OnceCell;
+use tokio::task::JoinSet;
 
 const FIELDS: &str = "number url title state isDraft reviewDecision createdAt mergedAt closedAt headRefName \
     repository{nameWithOwner} commits(last:1){nodes{commit{oid statusCheckRollup{state}}}} \
@@ -208,17 +211,36 @@ pub fn read_threads(data: &Value) -> Option<Vec<Thread>> {
     )
 }
 
-/// Runs `gh`. `token`: a token for settings' `githubUser`, handed to gh alone.
+/// Runs `gh`. `user`: optional settings `githubUser`, whose token is fetched lazily once and handed
+/// to gh alone without blocking TUI startup.
 #[derive(Clone, Default)]
 pub struct Gh {
-    pub token: Option<String>,
+    user: Option<String>,
+    token: Arc<OnceCell<Result<String, String>>>,
 }
 
 impl Gh {
-    async fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<(bool, String, String)> {
+    pub fn for_user(user: Option<String>) -> Self {
+        Gh { user, token: Arc::new(OnceCell::new()) }
+    }
+
+    /// Resolves and caches the token for `githubUser`, if configured.
+    pub async fn ensure_token(&self) -> Result<Option<String>> {
+        let Some(user) = &self.user else { return Ok(None) };
+        let res = self
+            .token
+            .get_or_init(|| async { Self::token_for(user).await.map_err(|e| e.to_string()) })
+            .await;
+        match res {
+            Ok(t) => Ok(Some(t.clone())),
+            Err(e) => bail!("{e}"),
+        }
+    }
+
+    async fn run_raw(token: Option<&str>, args: &[&str], input: Option<&[u8]>) -> Result<(bool, String, String)> {
         let mut cmd = Command::new("gh");
         cmd.args(args).env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN");
-        if let Some(t) = &self.token {
+        if let Some(t) = token {
             cmd.env("GH_TOKEN", t);
         }
         cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -234,10 +256,17 @@ impl Gh {
         Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into()))
     }
 
+    async fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<(bool, String, String)> {
+        let token = match self.ensure_token().await {
+            Ok(t) => t,
+            Err(_) => None,
+        };
+        Self::run_raw(token.as_deref(), args, input).await
+    }
+
     /// The token gh keeps for `user`.
     pub async fn token_for(user: &str) -> Result<String> {
-        let gh = Gh::default();
-        let (ok, out, _) = gh.run(&["auth", "token", "--hostname", "github.com", "--user", user], None).await?;
+        let (ok, out, _) = Self::run_raw(None, &["auth", "token", "--hostname", "github.com", "--user", user], None).await?;
         if !ok || out.trim().is_empty() {
             bail!("gh has no token for {user}. Run: gh auth login");
         }
@@ -301,6 +330,7 @@ impl Gh {
         if checks.is_empty() {
             bail!("No check failed on the latest commit");
         }
+        let mut set = JoinSet::new();
         for (i, c) in checks.iter_mut().enumerate() {
             let Some(job) = c.job else {
                 c.missing = Some(match &c.description {
@@ -313,9 +343,16 @@ impl Gh {
                 c.missing = Some("not fetched, more checks failed".into());
                 continue;
             }
-            match self.text(&format!("repos/{repo}/actions/jobs/{job}/logs")).await {
-                Ok(log) => c.excerpt = Some(rounds::failure_excerpt(&log)),
-                Err(e) => c.missing = Some(e.to_string()),
+            let gh = self.clone();
+            let path = format!("repos/{repo}/actions/jobs/{job}/logs");
+            set.spawn(async move { (i, gh.text(&path).await) });
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Ok((i, res)) = joined {
+                match res {
+                    Ok(log) => checks[i].excerpt = Some(rounds::failure_excerpt(&log)),
+                    Err(e) => checks[i].missing = Some(e.to_string()),
+                }
             }
         }
         let sha = commit.get("oid").and_then(|s| s.as_str()).unwrap_or_default();
