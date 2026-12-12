@@ -223,7 +223,7 @@ pub enum Verdict {
 
 /// A review pass for the implementer: the findings to fix, and the ones dropped with the reason to
 /// reply with. `findings`: (thread, verdict, reason).
-pub fn round_message(url: &str, round: u32, findings: &[(&Thread, Verdict, &str)]) -> String {
+pub fn round_message(url: &str, round: u32, findings: &[(&Thread, Verdict, &str)]) -> Result<String, String> {
     let keep: Vec<_> = findings.iter().filter(|f| f.1 == Verdict::Keep).collect();
     let drop: Vec<_> = findings.iter().filter(|f| f.1 == Verdict::Drop).collect();
     let mut parts = vec![format!("Review pass {round} on {url}.")];
@@ -245,14 +245,17 @@ pub fn round_message(url: &str, round: u32, findings: &[(&Thread, Verdict, &str)
             if let Some(l) = t.link() {
                 s.push(format!("   {l}"));
             }
-            s.push(format!("   Reason: {}", if why.trim().is_empty() { "not a defect".into() } else { one_line(why) }));
+            if why.trim().is_empty() {
+                return Err(format!("Give a reason for dropping {} before sending", t.place()));
+            }
+            s.push(format!("   Reason: {}", one_line(why)));
         }
         parts.push(s.join("\n"));
     }
     parts.push(format!(
         "Run the checks again, push, reply on each thread you fixed with the commit, and resolve it. Then end with READY {url}."
     ));
-    clip(&parts.join("\n\n"), MAX_MESSAGE)
+    Ok(clip(&parts.join("\n\n"), MAX_MESSAGE))
 }
 
 /// A numbered choice on an agent's screen ("❯ 1. Yes").
@@ -405,11 +408,17 @@ mod tests {
     fn round_message_splits_kept_and_dropped() {
         let a = thread("src/a.rs", Some(3), false, "Off by one");
         let b = thread("src/b.rs", None, false, "Rename this");
-        let m = round_message("U", 2, &[(&a, Verdict::Keep, ""), (&b, Verdict::Drop, "the name matches the API")]);
+        let m = round_message("U", 2, &[(&a, Verdict::Keep, ""), (&b, Verdict::Drop, "the name matches the API")]).unwrap();
         assert!(m.starts_with("Review pass 2 on U."));
         assert!(m.contains("Fix this finding:\n1. src/a.rs:3\n   @octo-reviewer: Off by one"));
         assert!(m.contains("1. src/b.rs\n   L_src/b.rs\n   Reason: the name matches the API"));
         assert!(m.ends_with("READY U."));
+    }
+
+    #[test]
+    fn refuses_a_saved_drop_without_a_reason() {
+        let t = thread("src/a.rs", Some(3), false, "Off by one");
+        assert!(round_message("U", 1, &[(&t, Verdict::Drop, " \n ")]).unwrap_err().contains("src/a.rs:3"));
     }
 
     #[test]

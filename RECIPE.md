@@ -58,6 +58,11 @@ detail on wide screens. Enter on a change opens detail on narrow screens or deci
 ones. Below 72 columns or 18 rows, compact lists replace the map and tiles. The footer follows
 the selection and keeps `? help` pinned right.
 
+On refresh, each tab keeps its selection by change ID, session and agent ID, session and PR
+URL, or issue URL. Decisions follow the open thread ID within the selected change, including
+in Inbox. If the change, thread or Inbox request disappears, Weft leaves decision mode,
+closes any drop dialog without saving and explains why in a toast.
+
 **Inbox** is a mode over the three views. Press `i` or click the header badge. Esc or `i`
 returns to the previous view, selection and detail level. The queue shows the oldest request
 first, its session and wait, the change or agent, and the change's strands when space permits.
@@ -134,16 +139,20 @@ change id: the builder with `Read and follow <brief>`.
 **The PR**: the builder's `READY <url>` (read when its status changes), else GitHub's newest PR
 on the branch.
 
-**Review**: the reviewer's brief (`-review.md`) says leave the code alone, post one review with
-inline comments per actionable finding, severity first, no signature, end with `REVIEWED <url>`.
+**Review** (`r` start review pass): the reviewer's brief (`-review.md`) says to leave the code
+alone and post one review on GitHub with one inline comment per actionable finding, severity
+first, no signature. The reviewer ends with `REVIEWED <url>`.
 The first pass starts the reviewer in a split below the builder (a new window when that pane
 is gone). Later passes prompt the same reviewer to review the changes since the last reviewed
 commit. Each pass records the head it reviews. If starting fails, the pass is undone.
 
-**Decide**: findings are the PR's unresolved review threads, whoever wrote them. Each gets **fix**
-(`y`, optional note; serialized as `keep` in `missions.json`) or **drop** (`n`, with a reason).
-Sending feedback needs a decision on every open finding; it sends the ones not sent yet, as one
-message (`rounds::round_message`). Fix these, and for the dropped ones, reply with the reason and
+**Decide** (`f` decide findings): findings are the PR's unresolved review threads, whoever
+wrote them. Each gets **fix** (`y`, optional note; serialized as `keep` in `missions.json`)
+or **drop** (`n`, with a reason).
+The dialog explains that the builder will reply with the reason and resolve the thread. It
+stays open for blank or whitespace-only input. Weft also refuses to send a saved drop without
+a reason. `s` (send to builder) needs a decision on every open finding. It sends the ones not
+sent yet as one message (`rounds::round_message`). Fix these, and for the dropped ones, reply with the reason and
 resolve. Then rerun checks, push, reply on fixed threads with the commit, resolve, and end with
 READY. It refuses while the builder asks something. Feedback sent before Weft starts a
 review counts as pass 1.
@@ -177,7 +186,10 @@ Kept from the Herdr board:
 
 Before sending, Weft shows the message and who gets it. It goes first to the change's
 builder, else to the PR's own agent while it runs, else to "Nobody yet", which can't be sent
-to. The session's other agents follow. `e` edits the message in the editor first.
+to. The session's other agents follow. The list scrolls to keep the selected recipient visible.
+`e` opens the editor. Closing it returns to the preview with the same recipient and the new
+text, even if unchanged. `e` edits again, Esc cancels and only Enter sends a nonblank message
+to the named recipient.
 
 **Answer** reads the last numbered choices on the agent's screen (exactly one selected, numbers in
 sequence), and presses up or down and Enter. It reads the screen again just before, so a stale

@@ -408,7 +408,7 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                 && impl_alive
                 && m.implementer.as_deref() != Some("blocked");
             if can_send {
-                keys.push(("s", "send feedback"));
+                keys.push(("s", "send to builder"));
             }
         }
         keys.push(("esc", "back"));
@@ -456,16 +456,16 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                     k.push(("a", "answer"));
                 }
                 if !open.is_empty() {
-                    k.push(("f", "decide"));
+                    k.push(("f", "decide findings"));
                 }
                 if can_send {
-                    k.push(("s", "send feedback"));
+                    k.push(("s", "send to builder"));
                 }
                 if can_ci {
                     k.push(("c", "CI"));
                 }
                 if can_review {
-                    k.push(("r", "review"));
+                    k.push(("r", "start review pass"));
                 }
                 if impl_alive || (app.inbox.is_some() && asking) {
                     k.push(("g", "go"));
@@ -549,7 +549,7 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
         list.retain(|(k, _)| !matches!(*k, "↵" | "x" | "r"));
         if let Some(m) = app.mission() {
             match m.status.stage {
-                Stage::Review if m.asking().is_none() => list.insert(0, ("r", "review")),
+                Stage::Review if m.asking().is_none() => list.insert(0, ("r", "start review pass")),
                 Stage::Merged | Stage::Building if m.asking().is_none() => list.insert(0, ("x", "finish")),
                 Stage::Ready => list.sort_by_key(|(k, _)| *k != "o"),
                 _ => {}
@@ -1084,20 +1084,25 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
                     if app.verdicts.is_some() {
                         (AMBER, AMBER_BG, "y fix · n drop")
                     } else if n == "Send feedback" {
-                        (AMBER, AMBER_BG, "s send feedback")
+                        (AMBER, AMBER_BG, "s send to builder")
                     } else {
-                        (AMBER, AMBER_BG, "f decide")
+                        (AMBER, AMBER_BG, "f decide findings")
                     }
                 }
                 Stage::Fixing if n == "CI failed" => (RED, RED_BG, "c send CI"),
-                Stage::Review => (AMBER, AMBER_BG, "r review"),
+                Stage::Review => (AMBER, AMBER_BG, "r start review pass"),
                 Stage::Merged | Stage::Closed => (AMBER, AMBER_BG, "x finish"),
                 Stage::Building if m.implementer.is_none() => (AMBER, AMBER_BG, "x finish"),
                 _ => (AMBER, AMBER_BG, "g go"),
             }
         };
         let hint_w = hint.width() + 2;
-        let msg = trunc(n, w.saturating_sub(3 + hint_w));
+        let room = w.saturating_sub(3 + hint_w);
+        let msg = if st == Stage::Verdicts && n.width() > room && n != "Send feedback" {
+            format!("{} pending", map::weave(m).decisions[2])
+        } else {
+            trunc(n, room)
+        };
         let gap = w.saturating_sub(2 + msg.width() + hint_w);
         lines.push(pad_line(
             vec![
@@ -1701,9 +1706,9 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let right_rows: &[(&str, &str)] = &[
                 ("CHANGES", ""),
                 ("d · e · X", "start, edit, discard"),
-                ("f", "decide on findings"),
-                ("s", "send feedback"),
-                ("r", "start review pass"),
+                ("f", "decide findings"),
+                ("s", "send to builder"),
+                ("r", "start review pass · posts to GitHub"),
                 ("g · G", "builder, reviewer"),
                 ("a · c · o", "answer, CI, open PR"),
                 ("x", "finish and clean up"),
@@ -1711,7 +1716,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
                 ("FINDINGS", ""),
                 ("y · n · u", "fix, drop, undo"),
                 ("o", "open thread"),
-                ("s · esc", "send feedback, back"),
+                ("s · esc", "send to builder, back"),
             ];
 
             let build_rows = |rows: &[(&str, &str)], w: usize| -> Vec<Line<'static>> {
@@ -1777,12 +1782,19 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             f.render_widget(Paragraph::new(flines), foot);
         }
         Modal::Input { title, text, then } => {
-            let r = centered(area, 74, 10);
+            let drop = matches!(then, crate::app::After::Drop { .. });
+            let r = centered(area, 74, if drop { 12 } else { 10 });
             f.render_widget(Clear, r);
             let blk = dialog(title, ACCENT);
             let inner = blk.inner(r);
             f.render_widget(blk, r);
-            let [input_box, _gap, foot] = Layout::vertical([Constraint::Min(3), Constraint::Length(1), Constraint::Length(2)]).areas(inner);
+            let [hint, input_box, _gap, foot] = Layout::vertical([
+                Constraint::Length(if drop { 2 } else { 0 }), Constraint::Min(3), Constraint::Length(1), Constraint::Length(2),
+            ]).areas(inner);
+            if drop {
+                f.render_widget(Paragraph::new(soft("The builder will reply with your reason and resolve the thread."))
+                    .wrap(Wrap { trim: true }), hint);
+            }
             let iw = input_box.width as usize;
             let mut ilines: Vec<Line<'static>> = Vec::new();
             let raw_lines: Vec<&str> = if text.is_empty() { vec![""] } else { text.split('\n').collect() };
@@ -1801,7 +1813,11 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let fw = foot.width as usize;
             let flines = vec![
                 Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
-                modal_footer(&[("↵", if matches!(then, crate::app::After::Drop { .. }) { "save reason" } else { "send" }), ("alt-↵", "new line"), ("esc", "cancel")], fw),
+                if drop && text.trim().is_empty() {
+                    Line::from(vec![Span::styled("Reason required   ", Style::new().fg(AMBER)), keycap("esc"), soft(" cancel")])
+                } else {
+                    modal_footer(&[("↵", if drop { "save reason" } else { "send" }), ("alt-↵", "new line"), ("esc", "cancel")], fw)
+                },
             ];
             f.render_widget(Paragraph::new(flines), foot);
         }
@@ -1858,7 +1874,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             lines.push(modal_footer(&[("1-9 / ↵", "answer"), ("s", "say"), ("g", "go there"), ("esc", "close")], bw));
             f.render_widget(Paragraph::new(lines), bottom);
         }
-        Modal::Preview { title, text, targets, sel, scroll } => {
+        Modal::Preview(crate::app::Preview { title, text, targets, sel, scroll, edited }) => {
             let max_w = 96u16.min(area.width.saturating_sub(2));
             let inner_w = max_w.saturating_sub(6).max(1) as usize;
             let wrapped: usize = text.lines().map(|l| l.width().max(1).div_ceil(inner_w)).sum();
@@ -1868,7 +1884,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let blk = dialog(title, ACCENT);
             let inner = blk.inner(r);
             f.render_widget(blk, r);
-            let th = (targets.len().max(1) as u16 + 4).min(inner.height / 2);
+            let th = (targets.len() as u16 + 4).min((inner.height / 2).max(5));
             let [top, bottom] = Layout::vertical([Constraint::Min(3), Constraint::Length(th)]).areas(inner);
             let tw = top.width as usize;
             let mut preview_lines: Vec<Line<'static>> = text
@@ -1885,8 +1901,21 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             f.render_widget(Paragraph::new(preview_lines).style(Style::new().bg(BG_BASE)).wrap(Wrap { trim: false }).scroll((*scroll, 0)), top);
 
             let bw = bottom.width as usize;
-            let mut lines = vec![Line::raw(""), section_heading("SEND TO", None, bw, BG_ELEVATED)];
-            for (i, (_, name, note)) in targets.iter().enumerate() {
+            let capacity = bottom.height.saturating_sub(4) as usize;
+            let start = (sel + 1).saturating_sub(capacity);
+            let heading = if targets.len() > 1 {
+                format!("Send to · {} of {}", sel + 1, targets.len())
+            } else {
+                "Send to".into()
+            };
+            let hints = match (targets.len() > 1, wrapped > top.height as usize || *scroll > 0) {
+                (true, true) => Some(dim("↑↓ choose · space scroll")),
+                (true, false) => Some(dim("↑↓ choose")),
+                (false, true) => Some(dim("space scroll")),
+                (false, false) => None,
+            };
+            let mut lines = vec![Line::raw(""), section_heading(&heading, hints, bw, BG_ELEVATED)];
+            for (i, (_, name, note)) in targets.iter().enumerate().skip(start).take(capacity) {
                 let on = i == *sel;
                 let bg = if on { BG_SELECTED } else { BG_ELEVATED };
                 lines.push(pad_line(
@@ -1900,7 +1929,19 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
                 ));
             }
             lines.push(Line::from(Span::styled("─".repeat(bw), Style::new().fg(BORDER).bg(BG_ELEVATED))));
-            lines.push(modal_footer(&[("↵", "send"), ("e", "edit first"), ("space", "scroll"), ("esc", "cancel")], bw));
+            let (block, name, _) = &targets[*sel];
+            let edit = if *edited { "edit again" } else { "edit first" };
+            let cancel = ("esc", "cancel");
+            let actions = if block.is_empty() {
+                modal_footer(&[("↑↓", "pick a recipient"), cancel], bw)
+            } else if text.trim().is_empty() {
+                modal_footer(&[("e", "edit empty message"), cancel], bw)
+            } else {
+                let fixed = modal_footer(&[("↵", "send to "), ("e", edit), cancel], 0).width();
+                let send = format!("send to {}", trunc(name, bw.saturating_sub(fixed)));
+                modal_footer(&[("↵", &send), ("e", edit), cancel], bw)
+            };
+            lines.push(actions);
             f.render_widget(Paragraph::new(lines), bottom);
         }
         Modal::Form(_) => unreachable!("the brief editor occupies the whole screen"),
@@ -1939,6 +1980,138 @@ mod tests {
         app.view = View { missions: vec![mv], sessions: vec![SessionView { id: "s".into(), short: "a1b2c3".into(), label: "billing".into(), groups: vec![group], older: 0 }], connected: true, ..Default::default() };
         app.view.inbox = crate::board::inbox::queue(&app.view.sessions, &app.view.missions, &Default::default(), now_ms());
         app
+    }
+
+    #[test]
+    fn decision_follows_the_change_and_open_thread_through_reordering() {
+        use crate::engine::Cmd;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = demo().view;
+        app.on_key(KeyEvent::from(KeyCode::Char('f')));
+        let mut next = app.view.clone();
+        let mut new = next.missions[0].clone();
+        new.m.id = "billing".into();
+        next.missions.push(new);
+        next.missions[0].threads.reverse();
+        app.update(next);
+        app.on_key(KeyEvent::from(KeyCode::Char('y')));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Verdict { id, thread, verdict: Some(Verdict::Keep), .. })
+            if id == "retry" && thread == "a"));
+    }
+
+    #[test]
+    fn disappearing_decision_target_closes_the_reason_dialog_without_a_verdict() {
+        for removed in [false, true] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut app = App::new(tx);
+            app.view = demo().view;
+            for c in ['f', 'n', 'x'] {
+                app.on_key(KeyEvent::from(KeyCode::Char(c)));
+            }
+            let mut next = app.view.clone();
+            if removed {
+                next.missions[0].m.id = "billing".into();
+            } else {
+                next.missions[0].threads[0].resolved = true;
+            }
+            app.update(next);
+            assert!(app.verdicts.is_none() && app.modal.is_none());
+            assert!(screen(&mut app, 100, 30).contains(if removed { "Change no longer" } else { "Finding no longer" }));
+            app.on_key(KeyEvent::from(KeyCode::Enter));
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn refresh_keeps_the_selected_agent_pr_and_issue_across_tabs() {
+        let mut app = demo();
+        app.view = crate::demo::view();
+        app.tab = Tab::Agents;
+        let block = app.group().unwrap().id.clone();
+        let mut next = app.view.clone();
+        next.sessions.reverse();
+        app.update(next);
+        assert_eq!(app.group().unwrap().id, block);
+        for c in ['j', 'j', '3', 'j'] {
+            app.on_key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        let mut next = app.view.clone();
+        next.sessions.reverse();
+        next.issues.reverse();
+        app.update(next);
+        let Some(Row::Issue(i)) = app.selected() else { panic!("expected an issue") };
+        assert_eq!(app.view.issues[i].number, 1219);
+        app.on_key(KeyEvent::from(KeyCode::Char('2')));
+        let Some(Row::Card(s, g, c)) = app.selected() else { panic!("expected a PR") };
+        assert_eq!(app.view.sessions[s].groups[g].cards[c].pr.number, 467);
+    }
+
+    #[test]
+    fn edited_preview_keeps_the_recipient_and_waits_for_explicit_send() {
+        use crate::app::Outside;
+        use crate::engine::{Cmd, UiMsg};
+        use KeyCode::{Char, Down, Enter, Esc};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = crate::demo::view();
+        for (text, confirm) in [("Original", Esc), ("Revised", Enter)] {
+            app.on_msg(UiMsg::Preview {
+                title: "Review threads".into(),
+                text: "Original".into(),
+                url: "https://github.com/acme/billing-api/pull/467".into(),
+            });
+            for k in [Down, Char(' '), Char('e')] {
+                app.on_key(KeyEvent::from(k));
+            }
+            let Some(Outside::Message(p)) = app.outside.take() else { panic!("expected editor") };
+            app.edited_message(p, text.into());
+            let frame = screen(&mut app, 100, 24);
+            assert!(frame.contains(text) && frame.contains("send to Fix export rounding for invoices") && frame.contains("edit again"), "{frame}");
+            assert!(rx.try_recv().is_err());
+            app.on_key(KeyEvent::from(confirm));
+            if confirm == Enter {
+                assert!(matches!(rx.try_recv(), Ok(Cmd::Say { block, text }) if block == "export-rounding-impl" && text == "Revised"));
+            }
+            assert!(app.modal.is_none() && rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn preview_scrolls_recipients_without_losing_the_send_keys() {
+        let mut app = demo();
+        app.modal = Some(Modal::Preview(crate::app::Preview {
+            title: "CI failure".into(), text: "Test failed".into(),
+            targets: (1..=20).map(|i| (i.to_string(), format!("octo {i}"), "builder".into())).collect(),
+            sel: 0, scroll: 0, edited: false,
+        }));
+        for _ in 1..20 {
+            app.on_key(KeyEvent::from(KeyCode::Down));
+        }
+        let frame = screen(&mut app, 80, 24);
+        assert!(frame.contains("▎ octo 20") && frame.contains("send to octo 20") && frame.contains("cancel"), "{frame}");
+        assert!(!frame.contains("octo 1  builder"));
+    }
+
+    #[test]
+    fn drop_requires_a_reason_before_saving() {
+        use crate::engine::Cmd;
+        use KeyCode::{Char, Enter};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = demo().view;
+        for k in [Char('f'), Char('n'), Enter, Char(' '), Enter] {
+            app.on_key(KeyEvent::from(k));
+        }
+        let frame = screen(&mut app, 100, 30);
+        assert!(frame.contains("reply with your reason") && frame.contains("resolve the thread") && frame.contains("required"), "{frame}");
+        assert!(rx.try_recv().is_err());
+        for c in "Already fixed".chars() {
+            app.on_key(KeyEvent::from(Char(c)));
+        }
+        app.on_key(KeyEvent::from(Enter));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Verdict { thread, verdict: Some(Verdict::Drop), note, .. })
+            if thread == "a" && note.trim() == "Already fixed"));
     }
 
     #[test]

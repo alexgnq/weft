@@ -184,7 +184,7 @@ async fn main() -> Result<()> {
     let gh = github::Gh::for_user(settings.github_user.clone());
     let editor = settings.editor();
     let (tx, mut view, mut msgs) = Core::start(settings, dir, gh);
-    let mut app = App::new(tx.clone());
+    let mut app = App::new(tx);
     if let Some(p) = problem {
         app.toast(p, true);
     }
@@ -277,16 +277,15 @@ async fn main() -> Result<()> {
                         edit(&editor, &path)?;
                         app.edited_brief(&id);
                     }
-                    Outside::Message { block, text } => {
+                    Outside::Message(preview) => {
                         let path = std::env::temp_dir().join(format!("rexo-message-{}.md", std::process::id()));
-                        std::fs::write(&path, &text)?;
+                        std::fs::write(&path, &preview.text)?;
                         edit(&editor, &path.to_string_lossy())?;
-                        let edited = std::fs::read_to_string(&path).unwrap_or_default();
+                        let edited = std::fs::read_to_string(&path);
                         let _ = std::fs::remove_file(&path);
-                        if edited.trim().is_empty() {
-                            app.toast("Nothing to send", true);
-                        } else {
-                            let _ = tx.send(Cmd::Say { block, text: edited });
+                        match edited {
+                            Ok(text) => app.edited_message(preview, text),
+                            Err(e) => app.toast(format!("Couldn't read the edited message: {e}. Nothing sent."), true),
                         }
                     }
                 }

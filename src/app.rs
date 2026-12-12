@@ -88,11 +88,21 @@ pub enum Confirm {
 pub type Target = (String, String, String);
 
 #[derive(Debug, Clone)]
+pub struct Preview {
+    pub title: String,
+    pub text: String,
+    pub targets: Vec<Target>,
+    pub sel: usize,
+    pub scroll: u16,
+    pub edited: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum Modal {
     Form(Form),
     Question { block: String, name: String, screen: String, options: Vec<Choice>, sel: usize },
     Input { title: String, text: String, then: After },
-    Preview { title: String, text: String, targets: Vec<Target>, sel: usize, scroll: u16 },
+    Preview(Preview),
     Confirm { text: String, then: Confirm },
     Help,
 }
@@ -102,8 +112,8 @@ pub enum Modal {
 pub enum Outside {
     /// Edit a mission's brief, then ask whether to dispatch it.
     Brief { id: String, path: String },
-    /// Edit a message before it is sent to `block`.
-    Message { block: String, text: String },
+    /// Return the edited text to the same preview for confirmation.
+    Message(Preview),
 }
 
 pub struct App {
@@ -167,26 +177,50 @@ impl App {
         {
             self.motion = Some(Instant::now());
         }
-        if let Some(index) = self.inbox.take() {
-            let previous = self.selected();
-            // Keep the same request through reordering. When it disappears, prefer its successor.
-            let mut remaining = self.view.inbox.iter().skip(index);
-            let position = |old: &inbox::Item| view.inbox.iter().position(|i| i.key == old.key);
-            self.inbox = Some(remaining.next().and_then(position).unwrap_or_else(|| {
-                self.verdicts = None;
-                remaining.find_map(position).unwrap_or(0)
-            }));
-            // The underlying tab can regroup while an answer is sent or a review finishes.
-            let old = std::mem::replace(&mut self.view, view);
-            if let Some(id) = previous.and_then(|row| row.identity(&old))
-                && let Some(pos) = self.rows().iter().filter(|r| r.selectable()).position(|r| r.identity(&self.view) == Some(id))
-            {
-                let tab = self.tab_i();
-                self.sel[tab] = pos;
-            }
-        } else {
-            self.view = view;
+        let deciding = self.verdicts.and_then(|i| {
+            let m = self.mission()?;
+            let thread = m.threads.iter().filter(|t| !t.resolved).nth(i)?;
+            Some((m.m.id.clone(), thread.id.clone()))
+        });
+        let previous = TABS.map(|tab| self.selected_on(tab));
+        let old = std::mem::replace(&mut self.view, view);
+        for (i, row) in previous.into_iter().enumerate() {
+            let Some(id) = row.and_then(|r| r.identity(&old)) else { continue };
+            let rows = self.selectable_rows(TABS[i]);
+            self.sel[i] = rows.iter().position(|r| r.identity(&self.view) == Some(id))
+                .unwrap_or_else(|| self.sel[i].min(rows.len().saturating_sub(1)));
         }
+        if let Some(index) = self.inbox {
+            // Keep the same request through reordering. When it disappears, prefer its successor.
+            let mut remaining = old.inbox.iter().skip(index);
+            let position = |item: &inbox::Item| self.view.inbox.iter().position(|i| i.key == item.key);
+            let current = remaining.next().and_then(position);
+            self.inbox = Some(current.or_else(|| remaining.find_map(position)).unwrap_or(0));
+            if current.is_none() && deciding.is_some() {
+                self.leave_decisions("Request cleared. Stopped deciding.");
+                return;
+            }
+        }
+        if let Some((id, thread)) = deciding {
+            let Some(m) = self.mission().filter(|m| m.m.id == id) else {
+                return self.leave_decisions("Change no longer available. Stopped deciding.");
+            };
+            self.verdicts = m.threads.iter().filter(|t| !t.resolved).position(|t| t.id == thread);
+            if self.verdicts.is_none() {
+                self.leave_decisions("Finding no longer open. Stopped deciding.");
+            }
+        }
+    }
+
+    fn leave_decisions(&mut self, message: &str) {
+        self.verdicts = None;
+        if matches!(self.modal, Some(Modal::Input { then: After::Drop { .. }, .. } | Modal::Help)) {
+            self.modal = None;
+        }
+        if self.inbox.is_none() {
+            self.detail = false;
+        }
+        self.toast(message, true);
     }
 
     pub fn mission_rows(&self) -> Vec<Row> {
@@ -242,7 +276,11 @@ impl App {
     }
 
     pub fn rows(&self) -> Vec<Row> {
-        match self.tab {
+        self.rows_for(self.tab)
+    }
+
+    fn rows_for(&self, tab: Tab) -> Vec<Row> {
+        match tab {
             Tab::Missions => self.mission_rows(),
             Tab::Agents => self.agent_rows(),
             Tab::Triage => self.triage_rows(),
@@ -250,7 +288,18 @@ impl App {
     }
 
     fn tab_i(&self) -> usize {
-        TABS.iter().position(|t| *t == self.tab).unwrap()
+        self.tab as usize
+    }
+
+    fn selectable_rows(&self, tab: Tab) -> Vec<Row> {
+        let mut rows = self.rows_for(tab);
+        rows.retain(Row::selectable);
+        rows
+    }
+
+    fn selected_on(&self, tab: Tab) -> Option<Row> {
+        let rows = self.selectable_rows(tab);
+        rows.get(self.sel[tab as usize]).or_else(|| rows.last()).cloned()
     }
 
     pub fn context(&self) -> Tab {
@@ -272,12 +321,7 @@ impl App {
                 inbox::Target::Pr(s, g, c) => Row::Card(s, g, c),
             });
         }
-        let rows = self.rows();
-        let sel: Vec<&Row> = rows.iter().filter(|r| r.selectable()).collect();
-        if sel.is_empty() {
-            return None;
-        }
-        Some(sel[self.sel[self.tab_i()].min(sel.len() - 1)].clone())
+        self.selected_on(self.tab)
     }
 
     pub fn selected_index(&self) -> usize {
@@ -346,7 +390,7 @@ impl App {
             }
             UiMsg::Preview { title, text, url } => {
                 let targets = self.targets_for(&url);
-                self.modal = Some(Modal::Preview { title, text, targets, sel: 0, scroll: 0 });
+                self.modal = Some(Modal::Preview(Preview { title, text, targets, sel: 0, scroll: 0, edited: false }));
             }
             UiMsg::Edit { id, path } => self.outside = Some(Outside::Brief { id, path }),
         }
@@ -361,8 +405,8 @@ impl App {
         let home = self.view.sessions.iter().find(|s| s.groups.iter().any(|g| g.cards.iter().any(|c| c.pr.url == url)));
         let owner = home.and_then(|s| s.groups.iter().find(|g| g.cards.iter().any(|c| c.pr.url == url))).filter(|g| live(g));
         let mut out: Vec<Target> = Vec::new();
-        if let Some(b) = mission.and_then(|m| m.m.implementer.block.clone()).filter(|b| self.view.pane(b).is_some()) {
-            out.push((b, mission.unwrap().m.title.clone(), "builder".into()));
+        if let Some(builder) = mission.and_then(|m| m.m.implementer.block.as_deref()).and_then(|b| self.view.pane(b)) {
+            out.push((builder.block.clone(), builder.name.clone(), "builder".into()));
         } else if let Some(g) = owner {
             out.push(to(g, "the PR's agent"));
         } else {
@@ -677,6 +721,7 @@ impl App {
                 KeyCode::Enter if !k.modifiers.contains(KeyModifiers::ALT) => match then {
                     After::Say(block) if !text.trim().is_empty() => self.send(Cmd::Say { block, text }),
                     After::Say(_) => {}
+                    After::Drop { .. } if text.trim().is_empty() => self.modal = Some(Modal::Input { title, text, then }),
                     After::Drop { id, thread } => self.send(Cmd::Verdict { id, thread, verdict: Some(Verdict::Drop), note: text }),
                 },
                 KeyCode::Enter => {
@@ -694,37 +739,31 @@ impl App {
                 }
                 _ => self.modal = Some(Modal::Input { title, text, then }),
             },
-            Modal::Preview { title, text, targets, mut sel, mut scroll } => match k.code {
-                KeyCode::Esc => {}
-                KeyCode::Down | KeyCode::Char('j') => {
-                    sel = (sel + 1).min(targets.len().saturating_sub(1));
-                    self.modal = Some(Modal::Preview { title, text, targets, sel, scroll });
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    sel = sel.saturating_sub(1);
-                    self.modal = Some(Modal::Preview { title, text, targets, sel, scroll });
-                }
-                KeyCode::PageDown | KeyCode::Char(' ') => {
-                    scroll = scroll.saturating_add(10);
-                    self.modal = Some(Modal::Preview { title, text, targets, sel, scroll });
-                }
-                KeyCode::PageUp => {
-                    scroll = scroll.saturating_sub(10);
-                    self.modal = Some(Modal::Preview { title, text, targets, sel, scroll });
-                }
-                KeyCode::Enter | KeyCode::Char('e') => {
-                    let block = targets.get(sel).map(|t| t.0.clone()).unwrap_or_default();
-                    if block.is_empty() {
-                        self.toast("Pick who gets it", true);
-                        self.modal = Some(Modal::Preview { title, text, targets, sel, scroll });
-                    } else if k.code == KeyCode::Char('e') {
-                        self.outside = Some(Outside::Message { block, text });
-                    } else {
-                        self.send(Cmd::Say { block, text });
+            Modal::Preview(mut p) => {
+                match k.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Down | KeyCode::Char('j') => p.sel = (p.sel + 1).min(p.targets.len().saturating_sub(1)),
+                    KeyCode::Up | KeyCode::Char('k') => p.sel = p.sel.saturating_sub(1),
+                    KeyCode::PageDown | KeyCode::Char(' ') => p.scroll = p.scroll.saturating_add(10),
+                    KeyCode::PageUp => p.scroll = p.scroll.saturating_sub(10),
+                    KeyCode::Enter | KeyCode::Char('e') => {
+                        let block = &p.targets[p.sel].0;
+                        if block.is_empty() {
+                            self.toast("Pick who gets it", true);
+                        } else if k.code == KeyCode::Char('e') {
+                            self.outside = Some(Outside::Message(p));
+                            return;
+                        } else if p.text.trim().is_empty() {
+                            self.toast("Nothing to send", true);
+                        } else {
+                            self.send(Cmd::Say { block: block.clone(), text: p.text });
+                            return;
+                        }
                     }
+                    _ => {}
                 }
-                _ => self.modal = Some(Modal::Preview { title, text, targets, sel, scroll }),
-            },
+                self.modal = Some(Modal::Preview(p));
+            }
             Modal::Form(mut f) => {
                 let choice = !f.fields[f.at].choices.is_empty();
                 match k.code {
@@ -776,6 +815,13 @@ impl App {
         }));
         self.toast("Writing the brief…", false);
         self.switch(Tab::Missions);
+    }
+
+    pub fn edited_message(&mut self, mut preview: Preview, text: String) {
+        preview.text = text;
+        preview.scroll = 0;
+        preview.edited = true;
+        self.modal = Some(Modal::Preview(preview));
     }
 
     /// After the brief was edited: ask whether to dispatch it.

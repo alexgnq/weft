@@ -327,6 +327,7 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         ("help", 150, 40, vec![Char('?')]),
         ("input", 150, 40, vec![Char('f'), Char('n')]),
         ("preview", 150, 40, vec![]),
+        ("preview-edited", 150, 40, vec![]),
         ("confirm", 150, 40, vec![Char('x')]),
     ];
     let mut out = Vec::new();
@@ -353,13 +354,19 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
                     crate::rounds::Choice { n: 3, label: "No, and tell Claude what to do differently".into(), selected: false },
                 ],
             });
-        } else if name == "preview" {
+        } else if name == "preview" || name == "preview-edited" {
             app.on_key(crossterm::event::KeyEvent::from(Char('2')));
             app.on_msg(crate::engine::UiMsg::Preview {
                 title: "Send CI failure for acme/web#1204".into(),
                 text: "CI failed on https://github.com/acme/web/pull/1204:\n\n- test / unit (https://github.com/acme/web/actions/runs/9102)\n  FAIL src/auth/sso.test.ts\n  Expected callback timeout to be 15000ms, received 5000ms\n\nFix the failing test, rerun the suite, and push.".into(),
                 url: "https://github.com/acme/web/pull/1204".into(),
             });
+            if name == "preview-edited" {
+                app.on_key(crossterm::event::KeyEvent::from(Char('e')));
+                if let Some(crate::app::Outside::Message(preview)) = app.outside.take() {
+                    app.edited_message(preview, "Check why the SSO callback timed out before changing the test.".into());
+                }
+            }
         }
         let path = dir.join(format!("{name}.html"));
         std::fs::write(&path, frame(&mut app, w, h, &keys))?;

@@ -62,11 +62,18 @@ Use `REXO_NO_GRAPHICS=1 rexo --demo` to see the Unicode version.
 | Where | Keys |
 |---|---|
 | Main views | `1` `2` `3` or Tab switch views · `j` `k` move · Space toggle detail · Esc back · `n` new change · `R` refresh · `?` keys · `q` quit |
-| Inbox | `i` open · `j` `k` move · `a` answer · `f` decide · `c` preview CI failure · `o` open PR · `g` go to agent · Esc back |
-| Changes | `d` start a draft · `e` edit brief · `X` discard draft · `f` decide on findings · `s` send feedback · `r` review now · `g`/`G` go to builder/reviewer · `a` answer · `c` send CI failure · `o` open PR or source · `x` finish |
-| Findings | `y` fix · `n` drop with a reason · `u` undo · `o` open thread · `s` send feedback · Esc back |
-| Agents | Enter go to · `a` answer · `s` say · `c` send CI failure · `t` send review threads · `o` open the PR |
+| Inbox | `i` open · `j` `k` move · `a` answer · `f` decide findings · `c` preview CI failure · `o` open PR · `g` go to agent · Esc back |
+| Changes | `d` start a draft · `e` edit brief · `X` discard draft · `f` decide findings · `s` send to builder · `r` start review pass · `g`/`G` go to builder/reviewer · `a` answer · `c` preview CI failure · `o` open PR or source · `x` finish |
+| Findings | `y` fix · `n` drop with a reason · `u` undo · `o` open thread · `s` send to builder · Esc back |
+| Agents | Enter go to · `a` answer · `s` say · `c` preview CI failure · `t` preview review threads · `o` open the PR |
 | Issues | Enter draft a change · `o` open the issue |
+
+When the lists reorder, your selection follows the same change, agent, PR or issue. If the
+change or finding you're deciding on disappears, Weft tells you and exits decision mode.
+
+In a CI or review thread preview, use ↑/↓ to choose the recipient. Press `e` to edit the
+message. Closing the editor takes you back to the preview. Check the name and text, then
+press Enter to send, `e` to edit again or Esc to cancel.
 
 ## Start a change
 
@@ -80,10 +87,11 @@ Use `REXO_NO_GRAPHICS=1 rexo --demo` to see the Unicode version.
    or press Esc to keep the draft.
 3. A worktree on a new branch from `origin/<default branch>` opens in a new window of this session,
    with the builder reading the brief. By default, the reviewer starts in a split below it
-   when Weft finds the PR.
+   when Weft finds the PR. `r` starts a review pass manually. The reviewer posts to GitHub.
 4. Press `f` and mark each finding fix (`y`) or drop (`n`, with a reason), then `s` to send the
-   feedback. The builder makes the fixes, replies on the dropped threads and pushes. After
-   four review passes by default, Weft asks before starting another.
+   feedback. The builder makes the fixes and pushes. For each dropped finding, the builder
+   replies with your reason and resolves the thread. After four review passes by default,
+   Weft asks before starting another.
 5. **Ready** means CI is green, the reviewer has reviewed the latest commit, and every thread is
    resolved. Merging stays yours. `x` closes the panes, removes the worktree, and deletes the
    branch once it's merged.

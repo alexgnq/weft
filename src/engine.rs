@@ -1464,7 +1464,10 @@ impl Core {
         if self.world.block(&block).and_then(|(_, b)| board::agent_of(b)).is_some_and(|a| a.state == "blocked") {
             return self.err("Answer the builder's question first");
         }
-        let text = rounds::round_message(&url, m.round.max(1), &items);
+        let text = match rounds::round_message(&url, m.round.max(1), &items) {
+            Ok(text) => text,
+            Err(e) => return self.err(e),
+        };
         let ids: Vec<String> = items.iter().map(|(t, _, _)| t.id.clone()).collect();
         let (rex, tx, session, mid) = (self.rex.clone(), self.internal_tx.clone(), self.world.block(&block).unwrap().0.id.clone(), m.id.clone());
         self.worked.remove(&(mid.clone(), Waiting::Implementer));
