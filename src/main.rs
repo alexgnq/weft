@@ -15,12 +15,76 @@ mod ui;
 mod urls;
 
 use anyhow::Result;
-use app::{App, Outside};
+use app::{App, Outside, Tab};
 use crossterm::event::{Event, EventStream, KeyEventKind};
 use engine::{Cmd, Core};
 use futures::StreamExt;
 use std::io::Write;
 use std::time::Duration;
+use tokio::time::Instant as TokioInstant;
+
+const SPINNER_INTERVAL: Duration = Duration::from_millis(120);
+const WAITED_INTERVAL: Duration = Duration::from_secs(60);
+const TOAST_TTL: Duration = Duration::from_millis(5_050);
+
+fn spinner_visible(app: &App) -> bool {
+    match app.tab {
+        Tab::Missions => app
+            .view
+            .missions
+            .iter()
+            .any(|m| m.implementer.as_deref() == Some("working") || m.reviewer.as_deref() == Some("working")),
+        Tab::Agents => app
+            .view
+            .sessions
+            .iter()
+            .flat_map(|s| &s.groups)
+            .any(|g| g.agent.as_ref().and_then(|a| a.status.as_deref()) == Some("working")),
+        Tab::Triage => false,
+    }
+}
+
+fn waited_visible(app: &App) -> bool {
+    match app.tab {
+        Tab::Missions => false,
+        Tab::Agents => app
+            .view
+            .sessions
+            .iter()
+            .flat_map(|s| &s.groups)
+            .any(|g| g.agent.as_ref().and_then(|a| a.since).is_some()),
+        Tab::Triage => !app.view.issues.is_empty(),
+    }
+}
+
+/// Next time the current screen needs a timer-driven redraw, or `None` when completely static.
+fn next_redraw_deadline(app: &App, now: TokioInstant) -> Option<TokioInstant> {
+    if spinner_visible(app) {
+        return Some(now + SPINNER_INTERVAL);
+    }
+    let mut next: Option<TokioInstant> = None;
+    if let Some((_, _, at)) = &app.toast {
+        let expires = TokioInstant::from_std(*at) + TOAST_TTL;
+        if expires > now {
+            next = Some(expires);
+        }
+    }
+    if waited_visible(app) {
+        let waited_at = now + WAITED_INTERVAL;
+        next = Some(match next {
+            Some(cur) => cur.min(waited_at),
+            None => waited_at,
+        });
+    }
+    next
+}
+
+async fn sleep_until_opt(deadline: Option<TokioInstant>) {
+    match deadline {
+        Some(t) => tokio::time::sleep_until(t).await,
+        None => std::future::pending::<()>().await,
+    }
+}
 
 const USAGE: &str = "rexo: mission control for coding agents in Rex
 
@@ -99,19 +163,24 @@ async fn main() -> Result<()> {
     }
     let mut terminal = ratatui::init();
     let mut events = EventStream::new();
-    let mut frame = tokio::time::interval(Duration::from_millis(120));
     let mut reported: Option<usize> = None;
     let mut reason = "init";
+    let mut dirty = true;
+    let mut timer_deadline = next_redraw_deadline(&app, TokioInstant::now());
     let result: Result<()> = async {
         loop {
-            let t_draw = if timing::enabled() { Some(std::time::Instant::now()) } else { None };
-            terminal.draw(|f| ui::draw(f, &mut app))?;
-            if let Some(t) = t_draw {
-                timing::mark("draw", &format!("reason={reason} connected={} dur_us={}", app.view.connected, t.elapsed().as_micros()));
-            }
-            if reported != Some(app.view.needs) {
-                reported = Some(app.view.needs);
-                report(app.view.needs);
+            if dirty {
+                let t_draw = if timing::enabled() { Some(std::time::Instant::now()) } else { None };
+                terminal.draw(|f| ui::draw(f, &mut app))?;
+                if let Some(t) = t_draw {
+                    timing::mark("draw", &format!("reason={reason} connected={} dur_us={}", app.view.connected, t.elapsed().as_micros()));
+                }
+                if reported != Some(app.view.needs) {
+                    reported = Some(app.view.needs);
+                    report(app.view.needs);
+                }
+                dirty = false;
+                timer_deadline = next_redraw_deadline(&app, TokioInstant::now());
             }
             tokio::select! {
                 Some(ev) = events.next() => match ev? {
@@ -121,13 +190,18 @@ async fn main() -> Result<()> {
                         }
                         reason = "key";
                         app.on_key(k);
+                        dirty = true;
                     }
-                    Event::Resize(..) => { reason = "resize"; }
-                    _ => { reason = "event"; }
+                    Event::Resize(..) => {
+                        reason = "resize";
+                        dirty = true;
+                    }
+                    _ => {}
                 },
                 Ok(()) = view.changed() => {
                     app.view = view.borrow_and_update().clone();
                     reason = "view";
+                    dirty = true;
                 }
                 Some(m) = msgs.recv() => {
                     if timing::enabled() {
@@ -142,8 +216,12 @@ async fn main() -> Result<()> {
                     }
                     reason = "msg";
                     app.on_msg(m);
+                    dirty = true;
                 }
-                _ = frame.tick() => { reason = "tick"; }
+                _ = sleep_until_opt(timer_deadline) => {
+                    reason = "tick";
+                    dirty = true;
+                }
             }
             if let Some(o) = app.outside.take() {
                 if view.has_changed().unwrap_or(false) {
@@ -173,6 +251,8 @@ async fn main() -> Result<()> {
                 terminal.clear()?;
                 events = EventStream::new();
                 reported = None;
+                reason = "outside";
+                dirty = true;
             }
             if app.quit {
                 return Ok(());
@@ -194,18 +274,33 @@ async fn run_demo() -> Result<()> {
     app.view = demo::view();
     let mut terminal = ratatui::init();
     let mut events = EventStream::new();
-    let mut frame = tokio::time::interval(Duration::from_millis(120));
+    let mut dirty = true;
+    let mut timer_deadline = next_redraw_deadline(&app, TokioInstant::now());
     let result: Result<()> = async {
         loop {
-            terminal.draw(|f| ui::draw(f, &mut app))?;
+            if dirty {
+                terminal.draw(|f| ui::draw(f, &mut app))?;
+                dirty = false;
+                timer_deadline = next_redraw_deadline(&app, TokioInstant::now());
+            }
             tokio::select! {
-                Some(ev) = events.next() => if let Event::Key(k) = ev? {
-                    if k.kind != KeyEventKind::Release {
+                Some(ev) = events.next() => match ev? {
+                    Event::Key(k) if k.kind != KeyEventKind::Release => {
                         app.on_key(k);
+                        dirty = true;
                     }
+                    Event::Resize(..) => {
+                        dirty = true;
+                    }
+                    _ => {}
                 },
-                Some(c) = cmds.recv() => app.toast(format!("Demo: would {}", demo_verb(&c)), false),
-                _ = frame.tick() => {}
+                Some(c) = cmds.recv() => {
+                    app.toast(format!("Demo: would {}", demo_verb(&c)), false);
+                    dirty = true;
+                }
+                _ = sleep_until_opt(timer_deadline) => {
+                    dirty = true;
+                }
             }
             app.outside = None;
             if app.quit {
@@ -273,9 +368,48 @@ fn run_bench() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn base64() {
         assert_eq!(super::b64("2 need you"), "MiBuZWVkIHlvdQ==");
         assert_eq!(super::b64("abc"), "YWJj");
+    }
+
+    #[test]
+    fn redraw_deadline_is_event_driven_when_idle() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        let now = TokioInstant::now();
+
+        // Empty missions tab: completely static.
+        assert_eq!(next_redraw_deadline(&app, now), None);
+
+        // Active toast schedules a one-shot wakeup ~5s later; expired toast does not.
+        app.toast = Some(("Saved".into(), false, std::time::Instant::now()));
+        let d = next_redraw_deadline(&app, now).expect("toast deadline");
+        assert!(d > now && d <= now + TOAST_TTL + Duration::from_millis(50));
+
+        app.toast = Some(("Old".into(), false, std::time::Instant::now() - Duration::from_secs(6)));
+        assert_eq!(next_redraw_deadline(&app, now), None);
+
+        // Demo view on Missions has a working implementer -> 120ms spinner cadence.
+        app.view = demo::view();
+        assert_eq!(next_redraw_deadline(&app, now), Some(now + SPINNER_INTERVAL));
+
+        // On Triage with issues, no spinner -> 60s waited() cadence.
+        app.tab = Tab::Triage;
+        assert_eq!(next_redraw_deadline(&app, now), Some(now + WAITED_INTERVAL));
+
+        // On Agents with only idle/blocked agents (no working), 60s waited() cadence.
+        app.tab = Tab::Agents;
+        for s in &mut app.view.sessions {
+            for g in &mut s.groups {
+                if let Some(a) = &mut g.agent {
+                    a.status = Some("idle".into());
+                }
+            }
+        }
+        assert_eq!(next_redraw_deadline(&app, now), Some(now + WAITED_INTERVAL));
     }
 }
