@@ -142,7 +142,7 @@ agent only after the person picks something.
 
 ## Watch out
 
-- A `rex do` script sees a session's blocks only after `rex.session.attach`.
+- A `rex do` script sees and acts on a session's blocks only after `rex.session.attach` (listing, reading, `session.focus_block`).
 - Empty Lua tables come back from `rex do --json` as `{}`, not `[]`.
 - `rex.log` does nothing in config actions: they report failures with `error(msg, 0)`, which also
   makes `rex do` exit 1. Prompts don't work inside `pcall`.
@@ -165,5 +165,5 @@ paste, one submit), and Send CI failure from the palette.
 
 ## Not yet tried live
 
-`focus`, `rex do <action>` started from the board pane's keys, how the status records look in the
+`rex do <action>` started from the board pane's keys, how the status records look in the
 Activity sidebar, and "Edit first…".

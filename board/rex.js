@@ -150,8 +150,10 @@ export function createRex({ bin = findBin(), exec = run, stats = { processes: 0 
     // Focuses the block (its window becomes the active one) and asks the Rex app to show its session.
     focus: (session, block, window, client = process.env.REX_CLIENT) => lua(`
       local a = rex.args
+      -- A script can act on a session's blocks only once it is attached to it.
+      rex.session.attach{ session_id = a.session }
       local ok, err = rex.call("session.focus_block", { session_id = a.session, block_id = a.block })
-      if not ok then error(err) end
+      if not ok then error(err, 0) end
       local ids = {}
       if a.client then table.insert(ids, a.client) else
         for _, c in ipairs((rex.call("client.list", {}) or {}).clients or {}) do
@@ -162,6 +164,6 @@ export function createRex({ bin = findBin(), exec = run, stats = { processes: 0 
         rex.call("client.perform", { client_id = id, action = "session.select",
           args = { session_id = a.session, window_id = a.window } })
       end
-      return #ids`, { args: { session, block, window: window ?? undefined, client: client || undefined } }),
+      return #ids`, { session, args: { session, block, window: window ?? undefined, client: client || undefined } }),
   };
 }
