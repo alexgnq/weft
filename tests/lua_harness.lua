@@ -1,4 +1,4 @@
--- Runs lua/orchestrator.lua against a stand-in `rex`: luajit tests/lua_harness.lua
+-- Runs lua/weft.lua against a stand-in `rex`: luajit tests/lua_harness.lua
 package.path = "lua/?.lua;" .. package.path
 
 local calls, blocks, actions, binds = {}, {}, {}, {}
@@ -19,35 +19,32 @@ rex = {
 local passed, failed = 0, 0
 local function test(name, f)
   calls, blocks, actions, binds = {}, {}, {}, {}
-  package.loaded.orchestrator = nil
-  local ok, err = pcall(f, require("orchestrator"))
+  package.loaded.weft = nil
+  local ok, err = pcall(f, require("weft"))
   if ok then passed = passed + 1 else failed = failed + 1 print("FAIL " .. name .. ": " .. tostring(err)) end
 end
 local function eq(a, b) if a ~= b then error(("%s ~= %s"):format(tostring(a), tostring(b)), 2) end end
 
-test("opens rexo beside the pane, bound to cmd+shift+o", function(M)
+test("opens weft beside the pane, bound to cmd+shift+o", function(M)
   M.setup{ bin = "/bin/sh" }
-  eq(binds["cmd+shift+o"], "mission_control")
-  local r = actions.mission_control.run{ block_id = "block:here" }
+  eq(binds["cmd+shift+o"], "weft")
+  local r = actions.weft.run{ block_id = "block:here" }
   eq(r.opened, true)
-  eq(actions.mission_control.title, "Weft")
+  eq(actions.weft.title, "Weft")
   eq(calls[1], "split Weft /bin/sh")
 end)
 
-test("goes to Weft when it's open, including panes from before the upgrade", function(M)
+test("goes to Weft when it's open", function(M)
   M.setup{ bin = "/bin/sh", key = false }
   eq(next(binds), nil)
-  blocks = { { block_id = "block:mc", label = "Mission Control", placement = "placed" } }
-  eq(actions.mission_control.run{}.focused, true)
-  eq(calls[1], "focus block:mc")
   blocks = { { block_id = "block:weft", label = "Weft", placement = "placed" } }
-  eq(actions.mission_control.run{}.focused, true)
-  eq(calls[2], "focus block:weft")
+  eq(actions.weft.run{}.focused, true)
+  eq(calls[1], "focus block:weft")
 end)
 
 test("says what's missing instead of opening a broken pane", function(M)
   M.setup{ root = "/nowhere" }
-  local ok, err = pcall(actions.mission_control.run, {})
+  local ok, err = pcall(actions.weft.run, {})
   eq(ok, false)
   assert(tostring(err):find("cargo build %-%-release"), err)
   eq(#calls, 0)

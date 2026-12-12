@@ -104,9 +104,9 @@ pub enum Check {
 
 impl Graphics {
     /// Probes the terminal for Kitty graphics protocol support (`a=q`).
-    /// Returns `None` outside a real TTY, when `REXO_NO_GRAPHICS=1`, or when unsupported.
+    /// Returns `None` outside a real TTY, when `WEFT_NO_GRAPHICS=1`, or when unsupported.
     pub fn detect() -> Option<Self> {
-        if std::env::var_os("REXO_NO_GRAPHICS").is_some() {
+        if std::env::var_os("WEFT_NO_GRAPHICS").is_some() {
             return None;
         }
         if std::env::var("TERM").ok().as_deref() == Some("dumb") {

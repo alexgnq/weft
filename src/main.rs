@@ -91,16 +91,16 @@ async fn sleep_until_opt(deadline: Option<TokioInstant>) {
     }
 }
 
-const USAGE: &str = "rexo: Weft for coding agents in Rex
+const USAGE: &str = "weft: Weft for coding agents in Rex
 
 Usage:
-  rexo            open Weft (best in a Rex pane)
-  rexo install    add the ⌘⇧O action to Rex (rexo uninstall removes it)
-  rexo --demo     try it with made-up changes and agents (nothing is sent)
-  rexo --demo-html <dir>  write its main screens as HTML
-  rexo --version  print the version
+  weft            open Weft (best in a Rex pane)
+  weft install    add the ⌘⇧O action to Rex (weft uninstall removes it)
+  weft --demo     try it with made-up changes and agents (nothing is sent)
+  weft --demo-html <dir>  write its main screens as HTML
+  weft --version  print the version
 
-Settings: ~/.config/rex/orchestrator/settings.json (see README.md).";
+Settings: ~/.config/rex/weft/settings.json (see README.md).";
 
 fn b64(s: &str) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -117,9 +117,9 @@ fn b64(s: &str) -> String {
 /// Tells Rex what Weft is waiting for (OSC 7501), so its sidebar shows it.
 fn report(needs: usize) {
     let rec = if needs > 0 {
-        format!("state=blocked:app=rex-orchestrator:msg={}", b64(&format!("{needs} need{} you", if needs == 1 { "s" } else { "" })))
+        format!("state=blocked:app=weft:msg={}", b64(&format!("{needs} need{} you", if needs == 1 { "s" } else { "" })))
     } else {
-        "state=idle:app=rex-orchestrator".to_string()
+        "state=idle:app=weft".to_string()
     };
     let mut out = std::io::stdout();
     let _ = write!(out, "\x1b]7501;{rec}\x1b\\");
@@ -141,7 +141,7 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--version" | "-V") => {
-            println!("rexo {}", env!("CARGO_PKG_VERSION"));
+            println!("weft {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Some("--demo-html") => {
@@ -273,7 +273,7 @@ async fn main() -> Result<()> {
                         app.edited_brief(&id);
                     }
                     Outside::Message(preview) => {
-                        let path = std::env::temp_dir().join(format!("rexo-message-{}.md", std::process::id()));
+                        let path = std::env::temp_dir().join(format!("weft-message-{}.md", std::process::id()));
                         std::fs::write(&path, &preview.text)?;
                         edit(&editor, &path.to_string_lossy())?;
                         let edited = std::fs::read_to_string(&path);
@@ -308,7 +308,7 @@ async fn main() -> Result<()> {
     let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     let mut out = std::io::stdout();
-    let _ = write!(out, "\x1b]7501;state=clear:app=rex-orchestrator\x1b\\");
+    let _ = write!(out, "\x1b]7501;state=clear:app=weft\x1b\\");
     let _ = out.flush();
     result
 }

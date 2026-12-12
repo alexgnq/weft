@@ -1,4 +1,4 @@
-//! settings.json in Weft's folder (~/.config/rex/orchestrator). Every key is optional.
+//! settings.json in Weft's folder (~/.config/rex/weft). Every key is optional.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -120,7 +120,7 @@ pub fn expand(p: &str) -> PathBuf {
 }
 
 pub fn dir() -> PathBuf {
-    std::env::var("REXO_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join(".config/rex/orchestrator"))
+    std::env::var("WEFT_DIR").map(PathBuf::from).unwrap_or_else(|_| home().join(".config/rex/weft"))
 }
 
 impl Settings {

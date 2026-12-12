@@ -15,7 +15,7 @@ pub mod inbox;
 pub const BASE: &[&str] = &["main", "master", "trunk", "develop"];
 pub const DAY_MS: i64 = 86_400_000;
 /// The app name Weft reports its own status under: never an agent.
-pub const SELF_APP: &str = "rex-orchestrator";
+pub const SELF_APP: &str = "weft";
 const AGENTS: &[&str] = &["claude", "codex", "copilot", "opencode", "pi", "gemini", "aider"];
 const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "nu", "pwsh", "xonsh", "elvish", "login"];
 

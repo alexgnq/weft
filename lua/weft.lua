@@ -1,12 +1,12 @@
--- Opens Weft (the rexo TUI) beside the focused pane, or goes to it when it's open.
+-- Opens Weft beside the focused pane, or goes to it when it's open.
 --
--- `rexo install` copies this file to ~/.config/rex/orchestrator.lua and adds to init.lua:
---   require("orchestrator").setup{ bin = "/path/to/rexo" }
--- From a checkout, root = "~/code/rex-orchestrator" works too. Options:
---   bin  = path to rexo (default: <root>/target/release/rexo)
+-- `weft install` copies this file to ~/.config/rex/weft.lua and adds to init.lua:
+--   require("weft").setup{ bin = "/path/to/weft" }
+-- From a checkout, root = "~/code/weft" works too. Options:
+--   bin  = path to weft (default: <root>/target/release/weft)
 --   key  = shortcut (default "cmd+shift+o"; false for none)
 --
--- Everything else happens inside rexo. A failure is raised as a plain message (error(msg, 0)),
+-- Everything else happens inside weft. A failure is raised as a plain message (error(msg, 0)),
 -- which Rex shows to whoever ran the action.
 
 local M = {}
@@ -33,7 +33,7 @@ local function open(ctx)
   if list == nil then error("Weft: couldn't list this session's blocks: " .. tostring(err), 0) end
   for _, b in ipairs(list.blocks or {}) do
     local label = tostring(b.label or ""):lower()
-    if b.placement == "placed" and (label == LABEL:lower() or label == "mission control") then
+    if b.placement == "placed" and (label == LABEL:lower()) then
       local _, ferr = rex.session.focus_block{ block_id = b.block_id }
       if ferr ~= nil then error("Weft: couldn't go to it: " .. tostring(ferr), 0) end
       return { block_id = b.block_id, focused = true }
@@ -54,21 +54,21 @@ end
 function M.setup(opts)
   opts = opts or {}
   cfg = { root = expand(opts.root) or os.getenv("HOME") }
-  cfg.bin = expand(opts.bin) or (opts.root and (expand(opts.root) .. "/target/release/rexo"))
+  cfg.bin = expand(opts.bin) or (opts.root and (expand(opts.root) .. "/target/release/weft"))
   if not cfg.bin then
-    cfg.problem = "setup needs root = \"/path/to/rex-orchestrator\" or bin = \"/path/to/rexo\""
+    cfg.problem = "setup needs root = \"/path/to/weft\" or bin = \"/path/to/weft\""
   elseif not exists(cfg.bin) then
-    cfg.problem = "no rexo at " .. cfg.bin .. ": build it with cargo build --release"
+    cfg.problem = "no weft at " .. cfg.bin .. ": build it with cargo build --release"
   end
   rex.action{
-    name = "mission_control", title = "Weft", category = "Agents",
+    name = "weft", title = "Weft", category = "Agents",
     description = "Open Weft beside this pane, or go to it when it's open.",
-    keywords = "agents changes issues pr review orchestrator rexo",
+    keywords = "agents changes issues pr review orchestrator weft",
     run = function(ctx) return open(ctx or {}) end,
   }
   local key = opts.key
   if key == nil then key = "cmd+shift+o" end
-  if key then rex.bind(key, "mission_control") end
+  if key then rex.bind(key, "weft") end
 end
 
 return M

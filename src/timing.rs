@@ -1,4 +1,4 @@
-//! Optional microsecond timing log enabled by `REXO_TIMING=<file>`.
+//! Optional microsecond timing log enabled by `WEFT_TIMING=<file>`.
 //! Zero-cost (a single `OnceLock` check) when the env var is unset.
 
 use std::fs::File;
@@ -15,7 +15,7 @@ static LOG: OnceLock<Option<Logger>> = OnceLock::new();
 
 fn logger() -> Option<&'static Logger> {
     LOG.get_or_init(|| {
-        let path = std::env::var_os("REXO_TIMING")?;
+        let path = std::env::var_os("WEFT_TIMING")?;
         if path.is_empty() {
             return None;
         }
@@ -25,12 +25,12 @@ fn logger() -> Option<&'static Logger> {
     .as_ref()
 }
 
-/// Initializes the t=0 clock if `REXO_TIMING` is set.
+/// Initializes the t=0 clock if `WEFT_TIMING` is set.
 pub fn init() {
     let _ = logger();
 }
 
-/// True when `REXO_TIMING` is active.
+/// True when `WEFT_TIMING` is active.
 pub fn enabled() -> bool {
     logger().is_some()
 }

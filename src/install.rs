@@ -1,14 +1,12 @@
-//! `rexo install` and `rexo uninstall`: put the ⌘⇧O action (lua/orchestrator.lua, built into
+//! `weft install` and `weft uninstall`: put the ⌘⇧O action (lua/weft.lua, built into
 //! the binary) beside Rex's init.lua, and the line that loads it into init.lua.
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
-const LUA: &str = include_str!("../lua/orchestrator.lua");
-const MARK: &str = "-- Weft (added by rexo install; rexo uninstall removes it)";
-const OLD_MARK: &str = "-- Mission control (added by rexo install; rexo uninstall removes it)";
-const OLD_HEADER: &str = "-- Opens mission control (the rexo TUI) beside the focused pane, or goes to it when it's open.";
-const REQUIRE: &str = "require(\"orchestrator\")";
+const LUA: &str = include_str!("../lua/weft.lua");
+const MARK: &str = "-- Weft (added by weft install; weft uninstall removes it)";
+const REQUIRE: &str = "require(\"weft\")";
 
 /// Rex's init.lua: REX_CONFIG, else $XDG_CONFIG_HOME/rex/init.lua, else ~/.config/rex/init.lua.
 pub fn init_file() -> PathBuf {
@@ -23,20 +21,20 @@ fn lua_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Ours: a file (or a link to one) that is some version of lua/orchestrator.lua.
+/// Ours: a file (or a link to one) that is some version of lua/weft.lua.
 fn is_ours(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|t| t.lines().next() == LUA.lines().next() || t.lines().next() == Some(OLD_HEADER))
+    std::fs::read_to_string(path).is_ok_and(|t| t.lines().next() == LUA.lines().next())
 }
 
-/// Writes orchestrator.lua beside `init` and makes `init` load it with `bin`. Returns what it did.
+/// Writes weft.lua beside `init` and makes `init` load it with `bin`. Returns what it did.
 pub fn install(init: &Path, bin: &Path) -> Result<Vec<String>> {
     let dir = init.parent().context("init.lua has no folder")?;
     std::fs::create_dir_all(dir)?;
-    let lua = dir.join("orchestrator.lua");
+    let lua = dir.join("weft.lua");
     let mut done = Vec::new();
     if lua.symlink_metadata().is_ok() {
         if !is_ours(&lua) {
-            bail!("{} exists and isn't Weft's: move it away, then run rexo install again", lua.display());
+            bail!("{} exists and isn't Weft's: move it away, then run weft install again", lua.display());
         }
         // Remove first: writing through a link would change the file it points to.
         std::fs::remove_file(&lua)?;
@@ -45,13 +43,13 @@ pub fn install(init: &Path, bin: &Path) -> Result<Vec<String>> {
     done.push(format!("wrote {}", lua.display()));
 
     let text = std::fs::read_to_string(init).unwrap_or_default();
-    let line = format!("require(\"orchestrator\").setup{{ bin = {} }}", lua_string(&bin.to_string_lossy()));
-    if text.contains(MARK) || text.contains(OLD_MARK) {
+    let line = format!("require(\"weft\").setup{{ bin = {} }}", lua_string(&bin.to_string_lossy()));
+    if text.contains(MARK) {
         let new = strip(&text);
         std::fs::write(init, append(&new, &line))?;
         done.push(format!("updated the line in {}", init.display()));
     } else if text.contains(REQUIRE) {
-        done.push(format!("{} already loads orchestrator; left as it is (it can pass bin = {})", init.display(), lua_string(&bin.to_string_lossy())));
+        done.push(format!("{} already loads weft; left as it is (it can pass bin = {})", init.display(), lua_string(&bin.to_string_lossy())));
     } else {
         std::fs::write(init, append(&text, &line))?;
         done.push(format!("added the line to {}", init.display()));
@@ -59,10 +57,10 @@ pub fn install(init: &Path, bin: &Path) -> Result<Vec<String>> {
     Ok(done)
 }
 
-/// Undoes `install`: removes our orchestrator.lua and the line install added.
+/// Undoes `install`: removes our weft.lua and the line install added.
 pub fn uninstall(init: &Path) -> Result<Vec<String>> {
     let mut done = Vec::new();
-    let lua = init.parent().map(|d| d.join("orchestrator.lua"));
+    let lua = init.parent().map(|d| d.join("weft.lua"));
     if let Some(lua) = lua.filter(|l| l.symlink_metadata().is_ok()) {
         if is_ours(&lua) {
             std::fs::remove_file(&lua)?;
@@ -72,11 +70,11 @@ pub fn uninstall(init: &Path) -> Result<Vec<String>> {
         }
     }
     let text = std::fs::read_to_string(init).unwrap_or_default();
-    if text.contains(MARK) || text.contains(OLD_MARK) {
+    if text.contains(MARK) {
         std::fs::write(init, strip(&text))?;
         done.push(format!("removed the line from {}", init.display()));
     } else if text.contains(REQUIRE) {
-        done.push(format!("{} still loads orchestrator on a line rexo install didn't add: remove it by hand", init.display()));
+        done.push(format!("{} still loads weft on a line weft install didn't add: remove it by hand", init.display()));
     }
     Ok(done)
 }
@@ -96,7 +94,7 @@ fn strip(text: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        if matches!(lines[i], MARK | OLD_MARK) {
+        if lines[i] == MARK {
             if out.last().is_some_and(|l| l.is_empty()) {
                 out.pop();
             }
@@ -118,24 +116,10 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rexo-install-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weft-install-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
-    }
-
-    #[test]
-    fn upgrades_the_previous_palette_action_in_place() {
-        let d = scratch("upgrade");
-        let init = d.join("init.lua");
-        std::fs::write(&init, format!("-- keep\n\n{OLD_MARK}\n{REQUIRE}.setup{{}}\n")).unwrap();
-        std::fs::write(d.join("orchestrator.lua"), OLD_HEADER).unwrap();
-        install(&init, Path::new("/opt/bin/rexo")).unwrap();
-        let text = std::fs::read_to_string(&init).unwrap();
-        assert_eq!(text.matches(REQUIRE).count(), 1);
-        assert!(text.contains(MARK));
-        uninstall(&init).unwrap();
-        assert_eq!(std::fs::read_to_string(&init).unwrap(), "-- keep\n");
     }
 
     #[test]
@@ -144,22 +128,22 @@ mod tests {
         let init = d.join("init.lua");
         let before = "rex.bind(\"cmd+t\", \"new_tab\")\n";
         std::fs::write(&init, before).unwrap();
-        install(&init, Path::new("/opt/bin/rexo")).unwrap();
-        install(&init, Path::new("/opt/new \"bin\"/rexo")).unwrap();
+        install(&init, Path::new("/opt/bin/weft")).unwrap();
+        install(&init, Path::new("/opt/new \"bin\"/weft")).unwrap();
         let text = std::fs::read_to_string(&init).unwrap();
         assert_eq!(text.matches(REQUIRE).count(), 1, "{text}");
-        assert!(text.contains(r#"setup{ bin = "/opt/new \"bin\"/rexo" }"#), "{text}");
-        assert_eq!(std::fs::read_to_string(d.join("orchestrator.lua")).unwrap(), LUA);
+        assert!(text.contains(r#"setup{ bin = "/opt/new \"bin\"/weft" }"#), "{text}");
+        assert_eq!(std::fs::read_to_string(d.join("weft.lua")).unwrap(), LUA);
         uninstall(&init).unwrap();
         assert_eq!(std::fs::read_to_string(&init).unwrap(), before);
-        assert!(!d.join("orchestrator.lua").exists());
+        assert!(!d.join("weft.lua").exists());
     }
 
     #[test]
     fn works_without_an_init_file() {
         let d = scratch("fresh");
         let init = d.join("rex/init.lua");
-        install(&init, Path::new("/opt/bin/rexo")).unwrap();
+        install(&init, Path::new("/opt/bin/weft")).unwrap();
         assert!(std::fs::read_to_string(&init).unwrap().starts_with(MARK));
         uninstall(&init).unwrap();
         assert_eq!(std::fs::read_to_string(&init).unwrap(), "");
@@ -169,25 +153,25 @@ mod tests {
     #[test]
     fn leaves_a_hand_written_setup_and_never_writes_through_a_link() {
         let d = scratch("link");
-        let repo_lua = d.join("repo-orchestrator.lua");
+        let repo_lua = d.join("repo-weft.lua");
         let old = format!("{}\n-- an older checkout\n", LUA.lines().next().unwrap());
         std::fs::write(&repo_lua, &old).unwrap();
-        std::os::unix::fs::symlink(&repo_lua, d.join("orchestrator.lua")).unwrap();
+        std::os::unix::fs::symlink(&repo_lua, d.join("weft.lua")).unwrap();
         let init = d.join("init.lua");
-        let mine = "require(\"orchestrator\").setup{ root = \"~/code/rex-orchestrator\" }\n";
+        let mine = "require(\"weft\").setup{ root = \"~/code/weft\" }\n";
         std::fs::write(&init, mine).unwrap();
-        let did = install(&init, Path::new("/opt/bin/rexo")).unwrap();
+        let did = install(&init, Path::new("/opt/bin/weft")).unwrap();
         assert_eq!(std::fs::read_to_string(&repo_lua).unwrap(), old, "the link's target is untouched");
         assert_eq!(std::fs::read_to_string(&init).unwrap(), mine);
         assert!(did.iter().any(|l| l.contains("already loads")), "{did:?}");
     }
 
     #[test]
-    fn refuses_to_replace_someone_elses_orchestrator_lua() {
+    fn refuses_to_replace_someone_elses_weft_lua() {
         let d = scratch("foreign");
-        std::fs::write(d.join("orchestrator.lua"), "-- something else\n").unwrap();
-        assert!(install(&d.join("init.lua"), Path::new("/opt/bin/rexo")).is_err());
+        std::fs::write(d.join("weft.lua"), "-- something else\n").unwrap();
+        assert!(install(&d.join("init.lua"), Path::new("/opt/bin/weft")).is_err());
         uninstall(&d.join("init.lua")).unwrap();
-        assert!(d.join("orchestrator.lua").exists());
+        assert!(d.join("weft.lua").exists());
     }
 }

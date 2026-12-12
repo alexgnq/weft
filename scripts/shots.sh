@@ -6,7 +6,7 @@ OUT=$(cd "$(dirname "${1:-target/shots}")" 2>/dev/null && pwd)/$(basename "${1:-
 CHROME=${CHROME:-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
 cargo build --release --quiet
 rm -rf "$OUT" && mkdir -p "$OUT"
-./target/release/rexo --demo-html "$OUT" >/dev/null
+./target/release/weft --demo-html "$OUT" >/dev/null
 for f in "$OUT"/*.html; do
   n=$(basename "$f" .html)
   case "$n" in

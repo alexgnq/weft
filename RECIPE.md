@@ -2,7 +2,7 @@
 
 What Weft shows and every rule it follows. Keep it true with each change.
 
-Weft is one Rust program (`rexo`) running in a Rex pane. It replaced a Node board and
+Weft is one Rust program (`weft`) running in a Rex pane. It replaced a Node board and
 palette actions: Rex has no panel API, and a palette can't show live state or hold a dialog open,
 so a full-screen terminal app does both.
 
@@ -19,14 +19,14 @@ so a full-screen terminal app does both.
 | `src/urls.rs`, `src/rounds.rs` | PR links in terminal text; messages for agents; reading an agent's choices (pure) |
 | `src/settings.rs` | settings.json, agent profiles, model families (pure) |
 | `src/app.rs`, `src/ui.rs`, `src/ui/` | Keys and drawing, including the map, agent tiles and new change screen |
-| `src/timing.rs` | Optional `REXO_TIMING=<file>` latency log (no-op when unset) |
+| `src/timing.rs` | Optional `WEFT_TIMING=<file>` latency log (no-op when unset) |
 | `src/graphics.rs` | Kitty graphics detection and cached `U=1` images for tracks, timelines, bars and icons |
-| `src/install.rs` | `rexo install`/`uninstall`: write the built-in `orchestrator.lua` beside Rex's `init.lua` and add (or remove) one marked line loading it; never writes through a link, never replaces a foreign file |
-| `lua/orchestrator.lua` | The one palette action, Weft (⌘⇧O): open or go to the pane labelled `Weft` |
+| `src/install.rs` | `weft install`/`uninstall`: write the built-in `weft.lua` beside Rex's `init.lua` and add (or remove) one marked line loading it; never writes through a link, never replaces a foreign file |
+| `lua/weft.lua` | The one palette action, Weft (⌘⇧O): open or go to the pane labelled `Weft` |
 
 ## Files
 
-All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
+All in `~/.config/rex/weft/` (`WEFT_DIR` overrides it, for tests):
 
 - `settings.json`: optional, see README.
 - `missions.json`: every change.
@@ -89,10 +89,10 @@ For a new question Weft uses Rex's state time when available. Other waits
 start on first sight. A restart keeps those times while GitHub data loads. Deciding findings
 and sending that feedback share one wait. A new action on the same PR starts a new wait.
 
-At startup `rexo` probes Kitty graphics protocol support (`a=q`) with a short timeout. When the
+At startup `weft` probes Kitty graphics protocol support (`a=q`) with a short timeout. When the
 terminal answers `OK` (Rex / libghostty does), `src/graphics.rs` uploads small procedural RGBA
 images using `U=1` virtual placements and places them via Unicode placeholders (`U+10EEEE`) for
-the header, agents, tracks, timeline and findings bar. `REXO_NO_GRAPHICS=1` or no response
+the header, agents, tracks, timeline and findings bar. `WEFT_NO_GRAPHICS=1` or no response
 selects Unicode instead. `scripts/shots.sh` uses the same RGBA buffers in headless captures.
 `narrow.png` always shows the 100×30 Unicode map, `compact.png` the 72-column version.
 
@@ -191,7 +191,7 @@ Kept from the Herdr board:
   working on its branch. **Draft**, **CI** and **Review** cover work in progress. **Merge**
   means no checks, threads or required approvals remain outstanding. **Merged** and **Closed**
   fold into a count after a day.
-- An agent is a block with a status record naming an app other than `rex-orchestrator`, or a
+- An agent is a block with a status record naming an app other than `weft`, or a
   known agent in the foreground. Records left by a program that exited don't count. The record
   that matters most is one that asks, then one that failed, then one that works.
 - Weft's own pane is never an agent and never gets text.
@@ -234,7 +234,7 @@ choice isn't picked.
   `session.focus_block`, plus `client.perform session.select` for each app client. Panes are
   `rex run` (new window) and `rex split`, with `--interactive` so agents find their login PATH.
 - Every call passes `--autostart=false`.
-- Weft reports `blocked` ("N need you") or `idle` as app `rex-orchestrator` (OSC 7501),
+- Weft reports `blocked` ("N need you") or `idle` as app `weft` (OSC 7501),
   and `clear` when it quits. N and the header badge both count the published Needs you queue.
 - **Drawing**: keys, resizes, changed snapshots and UI messages trigger redraws. A selection or
   status change briefly lights the selection, every 40 ms for 240 ms. Working agents use a

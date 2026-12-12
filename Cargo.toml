@@ -1,10 +1,10 @@
 [package]
-name = "rexo"
+name = "weft"
 version = "0.1.0"
 edition = "2024"
 description = "Weft for coding agents in Rex"
 license = "MIT"
-repository = "https://github.com/alexgnq/rex-orchestrator"
+repository = "https://github.com/alexgnq/weft"
 
 [dependencies]
 anyhow = "1.0.105"

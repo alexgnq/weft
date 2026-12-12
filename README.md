@@ -1,6 +1,6 @@
 # Weft for Rex
 
-Run coding agents in [Rex](https://www.superlogical.com/rex/) with `rexo`. One agent builds a
+Run coding agents in [Rex](https://www.superlogical.com/rex/) with `weft`. One agent builds a
 change in its own worktree. Another reviews the PR. You choose which findings to fix and when
 to merge.
 
@@ -26,7 +26,7 @@ change's strand.
 
 ![New change: the issue beside the builder and reviewer pair](docs/new-change.png)
 
-The screenshots use `rexo --demo`, which shows made-up changes and agents without touching Rex or
+The screenshots use `weft --demo`, which shows made-up changes and agents without touching Rex or
 GitHub.
 
 ## Needs
@@ -40,19 +40,19 @@ GitHub.
 ## Install
 
 ```sh
-cargo install --git https://github.com/alexgnq/rex-orchestrator
-rexo install
+cargo install --git https://github.com/alexgnq/weft
+weft install
 rex config reload
 ```
 
-`rexo install` puts the ⌘⇧O action in `~/.config/rex/orchestrator.lua` (beside `REX_CONFIG` when
+`weft install` puts the ⌘⇧O action in `~/.config/rex/weft.lua` (beside `REX_CONFIG` when
 that's set) and adds one marked line to `init.lua` that loads it. Run it again after an upgrade.
-`rexo uninstall` removes both. If your `init.lua` already loads `orchestrator`, it's left as it is.
+`weft uninstall` removes both. If your `init.lua` already loads `weft`, it's left as it is.
 
 **⌘⇧O** opens Weft beside the focused pane or goes to it if it's open. You can also run
-`rexo` in any Rex pane. Try `rexo --demo` with made-up changes and agents. It doesn't touch
+`weft` in any Rex pane. Try `weft --demo` with made-up changes and agents. It doesn't touch
 Rex or GitHub. Weft draws the tracks and avatars with Kitty graphics when available.
-Use `REXO_NO_GRAPHICS=1 rexo --demo` to see the Unicode version.
+Use `WEFT_NO_GRAPHICS=1 weft --demo` to see the Unicode version.
 
 ## Use
 
@@ -99,7 +99,7 @@ press Enter to send, `e` to edit again or Esc to cancel.
 
 ## Settings
 
-`~/.config/rex/orchestrator/settings.json`. Every key is optional:
+`~/.config/rex/weft/settings.json`. Every key is optional:
 
 ```json
 {

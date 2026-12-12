@@ -1,5 +1,5 @@
-//! `rexo --demo`: Weft with made-up changes, agents and issues, touching neither Rex nor
-//! GitHub. `rexo --demo-html <dir>` writes the main screens as HTML, for screenshots.
+//! `weft --demo`: Weft with made-up changes, agents and issues, touching neither Rex nor
+//! GitHub. `weft --demo-html <dir>` writes the main screens as HTML, for screenshots.
 
 use crate::app::App;
 use crate::board::{Card, Column, Group, Pane};
@@ -67,7 +67,7 @@ fn mission(id: &str, title: &str, repo: &str, n: Option<u64>, round: u32) -> Mis
         },
         base: "main".into(),
         worktree: format!("~/.worktrees/{name}/{id}"),
-        brief: format!("~/.config/rex/orchestrator/briefs/{id}.md"),
+        brief: format!("~/.config/rex/weft/briefs/{id}.md"),
         dispatched: true,
         round,
         implementer: Role { agent: "claude:opus".into(), block: Some(format!("{id}-impl")) },
@@ -302,7 +302,7 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(tx);
         app.view = view();
-        if std::env::var_os("REXO_NO_GRAPHICS").is_none() {
+        if std::env::var_os("WEFT_NO_GRAPHICS").is_none() {
             app.graphics = Some(crate::graphics::Graphics::for_demo());
         }
         app

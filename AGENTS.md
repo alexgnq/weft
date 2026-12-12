@@ -1,7 +1,7 @@
 # AGENTS.md
 
 The maintainer's guide to this repo: Weft for coding agents in Rex, a Rust TUI
-(`rexo`) plus one palette action. [RECIPE.md](RECIPE.md) is the spec: what it shows and every
+(`weft`) plus one palette action. [RECIPE.md](RECIPE.md) is the spec: what it shows and every
 rule it follows. Keep it true with each change. [README.md](README.md) is for people installing it.
 
 For any Rex API you touch, check `rex <command> --help`, `rex api describe <method>` and the docs
@@ -18,7 +18,7 @@ Rex is the truth, not memory.
    PNGs of the main screens on the demo data (`src/demo.rs`, headless Chrome). Done when `cargo test` and
    `luajit tests/lua_harness.lua` pass and `cargo build` has no warnings.
 3. **Try it** in a Rex session of your own (`rex new <label> -- sleep 3600`), never the person's:
-   `rex split -s <yours> --focus=false --env REXO_DIR=<scratch dir> -- target/debug/rexo`. Drive it
+   `rex split -s <yours> --focus=false --env WEFT_DIR=<scratch dir> -- target/debug/weft`. Drive it
    with `rex send-key` and `rex send`, and read it with `rex capture`. Stand-in agents are any
    script that reports OSC 7501 status and prints `READY <url>`, listed under `agents` in the
    scratch settings.
@@ -27,8 +27,8 @@ Rex is the truth, not memory.
    the README changes, run `scripts/shots.sh` and copy its PNG over the one in `docs/`
    (`missions.png` → `docs/changes.png`, `agents.png` → `docs/agents.png`,
    `new-mission.png` → `docs/new-change.png`). Check `mixed.png` for standalone requests in Changes.
-6. **Release** is a push to `main`: people install with `cargo install --git` and `rexo install`,
-   which carries `lua/orchestrator.lua` inside the binary. Try `rexo install` against a scratch
+6. **Release** is a push to `main`: people install with `cargo install --git` and `weft install`,
+   which carries `lua/weft.lua` inside the binary. Try `weft install` against a scratch
    `REX_CONFIG`, never the person's `init.lua`.
 
 ## Working beside the person
@@ -42,7 +42,7 @@ them.
 - **Nothing on GitHub** without asking: tests use public PRs read-only, and a change's real
   builder pushes and opens PRs.
 - **Clean up afterwards:** close your test sessions, worktrees and branches, and your scratch
-  `REXO_DIR`.
+  `WEFT_DIR`.
 
 ## Rules
 

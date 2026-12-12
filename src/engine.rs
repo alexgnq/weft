@@ -1665,7 +1665,7 @@ mod tests {
 
     #[test]
     fn reads_a_branch_from_a_worktree_head() {
-        let d = std::env::temp_dir().join(format!("rexo-test-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weft-test-{}", std::process::id()));
         let wt = d.join("wt/sub");
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::create_dir_all(d.join("gitdir")).unwrap();
@@ -1679,7 +1679,7 @@ mod tests {
 
     #[test]
     fn reads_origin_remote_from_repo_and_worktree_config() {
-        let d = std::env::temp_dir().join(format!("rexo-remote-test-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("weft-remote-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         // Normal repo
         let repo = d.join("repo");
