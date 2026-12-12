@@ -187,7 +187,7 @@ local function capture_one(sid, bid, lines)
   local r, err = rex.call("block.method", {
     session_id = sid,
     block_id = bid,
-    method = "com.superlogical.terminal.format",
+    method = "format",
     args = { format = "text", unwrap = true, trim = true, max_bytes = 524288 },
   })
   if not r then
@@ -197,7 +197,7 @@ local function capture_one(sid, bid, lines)
     r, err = rex.call("block.method", {
       session_id = sid,
       block_id = bid,
-      method = "com.superlogical.terminal.format",
+      method = "format",
       args = { format = "text", unwrap = true, trim = true, max_bytes = 524288 },
     })
     if not r then return nil, tostring(err) end
@@ -211,7 +211,7 @@ local function capture_one(sid, bid, lines)
       local chunk, cerr = rex.call("block.method", {
         session_id = sid,
         block_id = bid,
-        method = "com.superlogical.terminal.blob_read",
+        method = "blob_read",
         args = { id = id, offset = offset, max_bytes = 524288 },
       })
       if not chunk then return nil, tostring(cerr) end
