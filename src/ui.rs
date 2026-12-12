@@ -10,43 +10,46 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+mod map;
+mod start;
+
 // Layered dark surfaces (canvas -> panel -> elevated chrome/modal -> selection)
-pub const BG_BASE: Color = Color::Rgb(15, 17, 23);
-pub const BG_SURFACE: Color = Color::Rgb(21, 24, 33);
-pub const BG_ELEVATED: Color = Color::Rgb(28, 32, 45);
-pub const BG_SELECTED: Color = Color::Rgb(36, 44, 65);
-pub const BG_SELECTED_DIM: Color = Color::Rgb(27, 32, 46);
-pub const BG_SCRIM: Color = Color::Rgb(9, 10, 14);
-pub const KEY_BG: Color = Color::Rgb(36, 42, 60);
+pub const BG_BASE: Color = Color::Rgb(11, 21, 29);
+pub const BG_SURFACE: Color = Color::Rgb(16, 30, 40);
+pub const BG_ELEVATED: Color = Color::Rgb(23, 40, 52);
+pub const BG_SELECTED: Color = Color::Rgb(25, 61, 70);
+pub const BG_SELECTED_DIM: Color = Color::Rgb(23, 48, 59);
+pub const BG_SCRIM: Color = Color::Rgb(7, 15, 22);
+pub const KEY_BG: Color = Color::Rgb(32, 60, 70);
 
 // Borders and hairlines
-pub const BORDER: Color = Color::Rgb(42, 48, 66);
-pub const BORDER_FOCUS: Color = Color::Rgb(92, 122, 188);
-pub const BORDER_SUBTLE: Color = Color::Rgb(33, 38, 53);
+pub const BORDER: Color = Color::Rgb(47, 71, 84);
+pub const BORDER_FOCUS: Color = Color::Rgb(65, 147, 147);
+pub const BORDER_SUBTLE: Color = Color::Rgb(33, 55, 68);
 
 // Text hierarchy
-pub const TEXT: Color = Color::Rgb(232, 236, 248);
-pub const TEXT_SOFT: Color = Color::Rgb(186, 194, 218);
-pub const DIM: Color = Color::Rgb(126, 136, 166);
-pub const FAINT: Color = Color::Rgb(78, 86, 112);
+pub const TEXT: Color = Color::Rgb(234, 246, 244);
+pub const TEXT_SOFT: Color = Color::Rgb(195, 214, 222);
+pub const DIM: Color = Color::Rgb(146, 171, 186);
+pub const FAINT: Color = Color::Rgb(112, 139, 156);
 
 // Semantic accents and soft tinted badge fills
-pub const ACCENT: Color = Color::Rgb(124, 166, 255);
-pub const ACCENT_BG: Color = Color::Rgb(30, 44, 72);
-pub const AMBER: Color = Color::Rgb(246, 188, 96);
-pub const AMBER_BG: Color = Color::Rgb(54, 42, 24);
-pub const CYAN: Color = Color::Rgb(104, 206, 228);
-pub const CYAN_BG: Color = Color::Rgb(22, 46, 56);
-pub const GREEN: Color = Color::Rgb(130, 214, 144);
-pub const GREEN_BG: Color = Color::Rgb(24, 48, 34);
-pub const RED: Color = Color::Rgb(242, 118, 138);
-pub const RED_BG: Color = Color::Rgb(56, 26, 34);
-pub const PURPLE: Color = Color::Rgb(188, 152, 255);
-pub const PURPLE_BG: Color = Color::Rgb(42, 32, 62);
-pub const NEUTRAL_BG: Color = Color::Rgb(32, 37, 52);
+pub const ACCENT: Color = Color::Rgb(102, 232, 203);
+pub const ACCENT_BG: Color = Color::Rgb(21, 63, 65);
+pub const AMBER: Color = Color::Rgb(255, 191, 120);
+pub const AMBER_BG: Color = Color::Rgb(64, 47, 35);
+pub const CYAN: Color = Color::Rgb(126, 207, 230);
+pub const CYAN_BG: Color = Color::Rgb(23, 55, 71);
+pub const GREEN: Color = ACCENT;
+pub const GREEN_BG: Color = ACCENT_BG;
+pub const RED: Color = Color::Rgb(255, 128, 134);
+pub const RED_BG: Color = Color::Rgb(67, 35, 46);
+pub const PURPLE: Color = Color::Rgb(188, 170, 255);
+pub const PURPLE_BG: Color = Color::Rgb(45, 41, 74);
+pub const NEUTRAL_BG: Color = Color::Rgb(35, 53, 67);
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -84,6 +87,17 @@ pub fn trunc(s: &str, w: usize) -> String {
         used += cw;
     }
     out + "…"
+}
+
+fn tail(s: &str, room: usize) -> &str {
+    let mut width = 0;
+    for (i, c) in s.char_indices().rev() {
+        width += c.width().unwrap_or(0);
+        if width > room {
+            return &s[i + c.len_utf8()..];
+        }
+    }
+    s
 }
 
 /// Pads a line of spans to `w` columns with `bg` so row/card highlights have a crisp right edge.
@@ -152,7 +166,7 @@ fn done_label(m: &MissionView) -> (&'static str, Color, Color) {
     if m.pr.as_ref().is_some_and(|p| p.state == "MERGED") {
         ("Merged", GREEN, GREEN_BG)
     } else {
-        ("Closed out", DIM, NEUTRAL_BG)
+        ("Finished", DIM, NEUTRAL_BG)
     }
 }
 
@@ -197,15 +211,14 @@ fn panel(title: &str, focused: bool, right: Option<Span<'static>>) -> Block<'sta
     let border_c = if focused { BORDER_FOCUS } else { BORDER };
     let title_style = if focused { Style::new().fg(TEXT).bold() } else { Style::new().fg(DIM) };
     let mut b = Block::new()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .borders(Borders::TOP)
         .border_style(Style::new().fg(border_c).bg(BG_SURFACE))
         .style(Style::new().bg(BG_SURFACE))
         .title(Line::from(vec![
             Span::styled(if focused { " ▪ " } else { " " }, Style::new().fg(ACCENT).bg(BG_SURFACE)),
             Span::styled(format!("{title} "), title_style.bg(BG_SURFACE)),
         ]))
-        .padding(Padding::horizontal(1));
+        .padding(Padding::horizontal(2));
     if let Some(r) = right {
         b = b.title_top(Line::from(vec![Span::styled(" ", Style::new().bg(BG_SURFACE)), r, Span::styled(" ", Style::new().bg(BG_SURFACE))]).right_aligned());
     }
@@ -214,24 +227,49 @@ fn panel(title: &str, focused: bool, right: Option<Span<'static>>) -> Block<'sta
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
+    if let Some(g) = &mut app.graphics {
+        g.begin_frame();
+    }
     // Paint deepest canvas background first.
     f.render_widget(Block::new().style(Style::new().bg(BG_BASE)), area);
 
     app.wide = area.width >= 100;
+    if let Some(Modal::Form(form)) = &app.modal {
+        start::draw(f, app, form, area);
+        return;
+    }
     let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(3), Constraint::Length(1)]).areas(area);
     header(f, app, head);
-    if app.wide {
+    if app.detail || app.verdicts.is_some() {
+        detail(f, app, body);
+    } else if app.tab == Tab::Missions && area.width >= 72 && body.height >= 15 && !app.view.missions.is_empty() {
+        map::changes(f, app, body);
+    } else if app.tab == Tab::Agents && area.width >= 72 && body.height >= 15 && app.group().is_some() {
+        map::agents(f, app, body);
+    } else if app.wide {
         let [l, _gap, r] = Layout::horizontal([Constraint::Percentage(45), Constraint::Length(1), Constraint::Min(30)]).areas(body);
         list(f, app, l);
         detail(f, app, r);
-    } else if app.detail {
-        detail(f, app, body);
     } else {
         list(f, app, body);
     }
     footer(f, app, foot);
-    if let Some(m) = app.modal.clone() {
-        modal(f, &m, area);
+    if let Some(m) = &app.modal {
+        modal(f, m, area);
+    } else if let Some(t) = app.motion.filter(|t| t.elapsed().as_millis() < 240) {
+        // A short shuttle of light across the selected band. Never re-upload the image.
+        let progress = t.elapsed().as_secs_f32() / 0.24;
+        let buf = f.buffer_mut();
+        for y in body.y..body.bottom() {
+            for x in body.x..body.right() {
+                let cell = &mut buf[(x, y)];
+                if cell.bg == BG_SELECTED {
+                    let d = x as f32 / body.width as f32 - (1.5 * progress - 0.25);
+                    let light = (1. - d.abs() * 4.).max(0.) * 20.;
+                    cell.set_bg(Color::Rgb(25, 61 + light as u8, 70 + light as u8));
+                }
+            }
+        }
     }
 }
 
@@ -246,28 +284,24 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
     let has_gfx = app.graphics.is_some();
 
     let mut spans: Vec<Span<'static>> = Vec::new();
-    // Brand mark (2-cell slot for Kitty logo or crisp Unicode diamond)
+    // Leave a two-cell slot for the woven mark.
     spans.push(Span::styled(" ", Style::new().bg(BG_ELEVATED)));
     let logo_x = area.x + 1;
     if has_gfx {
         spans.push(Span::styled("  ", Style::new().bg(BG_ELEVATED)));
     } else {
-        spans.push(Span::styled("◆ ", Style::new().fg(ACCENT).bg(BG_ELEVATED).bold()));
+        spans.push(Span::styled("≋ ", Style::new().fg(ACCENT).bg(BG_ELEVATED).bold()));
     }
-    if w >= 108 {
-        spans.push(Span::styled("Mission control", Style::new().fg(TEXT).bg(BG_ELEVATED).bold()));
-        spans.push(Span::styled("  │ ", Style::new().fg(BORDER).bg(BG_ELEVATED)));
-    } else if !compact {
-        spans.push(Span::styled("rexo", Style::new().fg(TEXT).bg(BG_ELEVATED).bold()));
-        spans.push(Span::styled(" │ ", Style::new().fg(BORDER).bg(BG_ELEVATED)));
+    if w >= 64 {
+        spans.push(Span::styled(" Weft    ", Style::new().fg(ACCENT).bg(BG_ELEVATED).bold()));
     }
 
     let mut active_span: Option<(usize, usize)> = None;
     for (i, t) in TABS.iter().enumerate() {
         let name = match t {
-            Tab::Missions => "Missions",
+            Tab::Missions => "Changes",
             Tab::Agents => "Agents",
-            Tab::Triage => "Triage",
+            Tab::Triage => "Issues",
         };
         let on = *t == app.tab;
         let n = counts[i];
@@ -336,7 +370,7 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
 
     f.render_widget(Paragraph::new(vec![Line::from(spans).style(Style::new().bg(BG_ELEVATED)), Line::from(rule_spans)]), area);
 
-    if has_gfx && area.width >= 4 {
+    if has_gfx && area.width >= 4 && area.height > 0 {
         graphics::place(f.buffer_mut(), Rect { x: logo_x, y: area.y, width: 2, height: 1 }, graphics::ID_LOGO, BG_ELEVATED);
     }
 }
@@ -352,7 +386,7 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                     keys.push(("u", "undo"));
                 }
                 if t.link().is_some() {
-                    keys.push(("o", "PR"));
+                    keys.push(("o", "thread"));
                 }
             }
             let impl_alive = m.m.implementer.block.as_deref().is_some_and(|b| app.view.pane(b).is_some());
@@ -363,7 +397,7 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                 && impl_alive
                 && m.implementer.as_deref() != Some("blocked");
             if can_send {
-                keys.push(("s", "send round"));
+                keys.push(("s", "send feedback"));
             }
         }
         keys.push(("esc", "back"));
@@ -372,14 +406,14 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
 
     let mut list = match app.tab {
         Tab::Missions => match app.mission() {
-            None => vec![("n", "new mission"), ("3", "triage"), ("R", "refresh")],
+            None => vec![("n", "new change"), ("3", "issues"), ("R", "refresh")],
             Some(m) if m.status.stage == Stage::Draft => {
-                vec![("d", "dispatch"), ("e", "edit brief"), ("X", "discard"), ("n", "new")]
+                vec![("d", "start"), ("e", "edit brief"), ("X", "discard"), ("n", "new")]
             }
             Some(m) if m.m.closed_out => {
                 let mut k = Vec::new();
                 if m.m.pr.is_some() || m.m.source.as_deref().is_some_and(|s| s.starts_with("https://")) {
-                    k.push(("o", "PR"));
+                    k.push(("o", if m.m.pr.is_some() { "PR" } else { "source" }));
                 }
                 k.push(("n", "new"));
                 k.push(("R", "refresh"));
@@ -408,10 +442,10 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                     k.push(("a", "answer"));
                 }
                 if !open.is_empty() {
-                    k.push(("f", "verdicts"));
+                    k.push(("f", "decide"));
                 }
                 if can_send {
-                    k.push(("s", "send round"));
+                    k.push(("s", "send feedback"));
                 }
                 if can_ci {
                     k.push(("c", "CI"));
@@ -426,10 +460,10 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                     k.push(("G", "reviewer"));
                 }
                 if can_open {
-                    k.push(("o", "PR"));
+                    k.push(("o", if m.m.pr.is_some() { "PR" } else { "source" }));
                 }
                 if m.m.dispatched && !m.m.closed_out {
-                    k.push(("x", "close out"));
+                    k.push(("x", "finish"));
                 }
                 k
             }
@@ -493,14 +527,19 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
             _ => vec![("R", "refresh")],
         },
         Tab::Triage => match app.selected() {
-            Some(Row::Issue(_)) => vec![("↵", "new mission"), ("o", "open"), ("R", "refresh")],
-            _ => vec![("n", "new mission"), ("R", "refresh")],
+            Some(Row::Issue(_)) => vec![("↵", "new change"), ("o", "open"), ("R", "refresh")],
+            _ => vec![("n", "new change"), ("R", "refresh")],
         },
     };
-    if !app.wide && app.detail {
-        list.insert(0, ("esc", "list"));
-    } else if !app.wide && app.selected().is_some() {
-        list.insert(0, ("↵", "detail"));
+    if app.selected().is_some() {
+        if app.detail {
+            list.insert(0, ("esc", "back"));
+        } else {
+            list.insert(1.min(list.len()), ("space", "detail"));
+        }
+        if app.tab == Tab::Missions && !list.iter().any(|(k, _)| *k == "n") {
+            list.push(("n", "new change"));
+        }
     }
     list
 }
@@ -537,8 +576,8 @@ fn footer(f: &mut Frame, app: &App, area: Rect) {
         if used + item_w > budget {
             break;
         }
-        left.push(keycap(k));
-        left.push(Span::styled(format!(" {what}  "), Style::new().fg(DIM).bg(BG_ELEVATED)));
+        left.push(if used == 1 { pill(k, BG_BASE, ACCENT) } else { keycap(k) });
+        left.push(soft(format!(" {what}  ")));
         used += item_w;
     }
 
@@ -583,7 +622,7 @@ fn list(f: &mut Frame, app: &App, area: Rect) {
     let (title, meta) = match app.tab {
         Tab::Missions => {
             let active = app.view.missions.iter().filter(|m| !m.m.closed_out).count();
-            ("Missions", if active > 0 { Some(Span::styled(format!("{active} active"), Style::new().fg(DIM).bg(BG_SURFACE))) } else { None })
+            ("Changes", if active > 0 { Some(Span::styled(format!("{active} active"), Style::new().fg(DIM).bg(BG_SURFACE))) } else { None })
         }
         Tab::Agents => {
             let n: usize = app.view.sessions.iter().map(|s| s.groups.iter().filter(|g| g.agent.is_some()).count()).sum();
@@ -591,7 +630,7 @@ fn list(f: &mut Frame, app: &App, area: Rect) {
         }
         Tab::Triage => {
             let n = app.view.issues.len();
-            ("Issues to triage", if n > 0 { Some(Span::styled(format!("{n} open"), Style::new().fg(DIM).bg(BG_SURFACE))) } else { None })
+            ("Open issues", if n > 0 { Some(Span::styled(format!("{n} open"), Style::new().fg(DIM).bg(BG_SURFACE))) } else { None })
         }
     };
 
@@ -785,7 +824,9 @@ fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is
             let threads = if p.open_threads > 0 { format!("✎{} ", p.open_threads) } else { String::new() };
             let prefix_w: usize = spans.iter().map(|s| s.width()).sum();
             let room = w.saturating_sub(prefix_w + badge.width() + threads.width() + 1);
-            spans.push(Span::styled(trunc(&p.title, room), Style::new().fg(if on { TEXT } else { TEXT_SOFT }).bg(bg)));
+            if room >= 8 {
+                spans.push(Span::styled(trunc(&p.title, room), Style::new().fg(if on { TEXT } else { TEXT_SOFT }).bg(bg)));
+            }
             let used: usize = spans.iter().map(|s| s.width()).sum();
             let gap = w.saturating_sub(used + badge.width() + threads.width());
             if gap > 0 {
@@ -812,7 +853,7 @@ fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is
                 l1.push(Span::styled(format!(" {age}"), Style::new().fg(meta_c).bg(bg)));
             }
             let head = format!("{}#{}", is.repo, is.number);
-            let label_bg = if on { Color::Rgb(46, 55, 80) } else { NEUTRAL_BG };
+            let label_bg = if on { BG_ELEVATED } else { NEUTRAL_BG };
             let label_fg = if on { TEXT_SOFT } else { DIM };
             let mut l2 = vec![
                 if on { Span::styled("▎ ", Style::new().fg(if focused { ACCENT } else { BORDER_FOCUS }).bg(bg)) } else { Span::styled("  ", Style::new().bg(bg)) },
@@ -839,11 +880,11 @@ fn detail(f: &mut Frame, app: &mut App, area: Rect) {
             None => empty(
                 f,
                 area,
-                "Missions",
+                "Changes",
                 &[
-                    Line::from(Span::styled("No mission selected", Style::new().fg(TEXT).bold())),
+                    Line::from(Span::styled("No change selected", Style::new().fg(TEXT).bold())),
                     Line::raw(""),
-                    Line::from(soft("A mission carries one change from an issue to a ready PR:")),
+                    Line::from(soft("Start with an issue or write a brief:")),
                     Line::raw(""),
                     Line::from(vec![
                         Span::styled("● Brief", Style::new().fg(DIM)),
@@ -852,12 +893,12 @@ fn detail(f: &mut Frame, app: &mut App, area: Rect) {
                         faint(" ── "),
                         Span::styled("● Review", Style::new().fg(PURPLE)),
                         faint(" ── "),
-                        Span::styled("◉ Verdicts", Style::new().fg(AMBER)),
+                        Span::styled("◉ Decide", Style::new().fg(AMBER)),
                         faint(" ── "),
                         Span::styled("● Ready", Style::new().fg(GREEN)),
                     ]),
                     Line::raw(""),
-                    Line::from(vec![keycap("n"), dim(" start a new mission   "), keycap("3"), dim(" pick an issue in Triage")]),
+                    Line::from(vec![keycap("n"), dim(" start a new change   "), keycap("3"), dim(" choose from Issues")]),
                 ],
             ),
         },
@@ -878,8 +919,7 @@ fn kv(k: &str, v: Vec<Span<'static>>) -> Line<'static> {
     Line::from(s)
 }
 
-/// Lifecycle stepper showing the repeating review loop honestly:
-/// Brief ── Build ── (Review / Verdicts / Fixing rN ↻) ── Ready / Merged / Closed out.
+/// Review, decisions and fixes share a step because they repeat on the same PR.
 fn pipeline_line(m: &MissionView, w: usize) -> Line<'static> {
     let stage = m.status.stage;
     let cur: u8 = match stage {
@@ -888,10 +928,10 @@ fn pipeline_line(m: &MissionView, w: usize) -> Line<'static> {
         Stage::Review | Stage::Verdicts | Stage::Fixing => 2,
         Stage::Ready | Stage::Merged | Stage::Closed => 3,
     };
-    let round_sfx = if m.m.round > 0 { format!(" r{}", m.m.round) } else { String::new() };
+    let round_sfx = if m.m.round > 0 { format!(" pass {}", m.m.round) } else { String::new() };
     let loop_label = match stage {
         Stage::Review => format!("Review{round_sfx} ↻"),
-        Stage::Verdicts => format!("Verdicts{round_sfx} ↻"),
+        Stage::Verdicts => format!("Decide{round_sfx} ↻"),
         Stage::Fixing => format!("Fixing{round_sfx} ↻"),
         Stage::Draft | Stage::Building => "Review ↻".to_string(),
         Stage::Ready | Stage::Merged | Stage::Closed => format!("Review{round_sfx}"),
@@ -919,7 +959,7 @@ fn pipeline_line(m: &MissionView, w: usize) -> Line<'static> {
         (loop_label, 2, loop_color),
         (end_label.into(), 3, end_color),
     ];
-    let conn = if w >= 54 { " ── " } else { " ─ " };
+    let conn = if w >= 54 { " ── " } else { " " };
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (idx, (name, step, active_c)) in steps.into_iter().enumerate() {
         if idx > 0 {
@@ -976,13 +1016,13 @@ fn findings_bar_spans(cols: usize, keep: usize, drop: usize, pending: usize) -> 
 }
 
 fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
-    let focused = app.verdicts.is_some() || (!app.wide && app.detail);
-    let block = if app.verdicts.is_some() {
-        panel("Verdicts", true, None)
-    } else {
-        panel("Mission", focused, None)
-    };
-    let inner = block.inner(area);
+    let focused = app.verdicts.is_some() || app.detail;
+    let compact = app.wide && !app.detail && app.verdicts.is_none() && area.height < 18;
+    let [workspace, review] = if app.wide {
+        Layout::horizontal([Constraint::Percentage(44), Constraint::Min(48)]).areas(area)
+    } else { [area, area] };
+    let mut block = panel("Change", focused, None);
+    let inner = block.inner(workspace);
     let w = inner.width as usize;
 
     let st = m.status.stage;
@@ -995,40 +1035,37 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
     lines.push(pad_line(vec![Span::styled(title, Style::new().fg(TEXT).bold())], w, BG_SURFACE));
 
     // Repo / branch subtitle (round is shown once in the stepper)
-    lines.push(Line::from(vec![
-        soft(m.m.repo.clone()),
-        faint(" · "),
-        Span::styled(m.m.branch.clone(), Style::new().fg(ACCENT)),
-        faint(format!(" ← {}", m.m.base)),
-    ]));
-    lines.push(Line::raw(""));
-
-    // Repeating-loop lifecycle stepper
-    lines.push(pipeline_line(m, w));
+    let repo = if w < 48 { m.m.repo.rsplit('/').next().unwrap_or_default() } else { &m.m.repo };
+    let branch = trunc(&m.m.branch, w.saturating_sub(repo.width() + m.m.base.width() + 6));
+    lines.push(Line::from(vec![soft(repo.to_string()), faint(" · "), Span::styled(branch, Style::new().fg(ACCENT)), dim(format!(" ← {}", m.m.base))]));
+    if !compact {
+        lines.push(Line::raw(""));
+        lines.push(pipeline_line(m, w));
+    }
 
     // Prominent tinted needs-you callout banner with selection-accurate hint
     if let Some(n) = &m.status.needs {
-        lines.push(Line::raw(""));
+        if !compact { lines.push(Line::raw("")); }
         let asking = m.implementer.as_deref() == Some("blocked") || m.reviewer.as_deref() == Some("blocked");
         let (fg, bg, hint) = if asking {
             (AMBER, AMBER_BG, "a answer")
         } else {
             match st {
                 Stage::Ready => (GREEN, GREEN_BG, "o open PR"),
-                Stage::Draft => (AMBER, AMBER_BG, "d dispatch · e brief"),
+                Stage::Draft => (AMBER, AMBER_BG, "d start · e brief"),
                 Stage::Verdicts => {
                     if app.verdicts.is_some() {
                         (AMBER, AMBER_BG, "y fix · n drop")
-                    } else if n == "Send the round" {
-                        (AMBER, AMBER_BG, "s send round")
+                    } else if n == "Send feedback" {
+                        (AMBER, AMBER_BG, "s send feedback")
                     } else {
-                        (AMBER, AMBER_BG, "f verdicts")
+                        (AMBER, AMBER_BG, "f decide")
                     }
                 }
                 Stage::Fixing if n == "CI failed" => (RED, RED_BG, "c send CI"),
                 Stage::Review => (AMBER, AMBER_BG, "r review"),
-                Stage::Merged | Stage::Closed => (AMBER, AMBER_BG, "x close out"),
-                Stage::Building if m.implementer.is_none() => (AMBER, AMBER_BG, "x close out"),
+                Stage::Merged | Stage::Closed => (AMBER, AMBER_BG, "x finish"),
+                Stage::Building if m.implementer.is_none() => (AMBER, AMBER_BG, "x finish"),
                 _ => (AMBER, AMBER_BG, "g go"),
             }
         };
@@ -1040,14 +1077,14 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
                 Span::styled("▎ ", Style::new().fg(fg).bg(bg).bold()),
                 Span::styled(msg, Style::new().fg(fg).bg(bg).bold()),
                 Span::styled(" ".repeat(gap), Style::new().bg(bg)),
-                Span::styled(format!("{hint} "), Style::new().fg(DIM).bg(bg)),
+                Span::styled(format!("{hint} "), Style::new().fg(TEXT_SOFT).bg(bg)),
             ],
             w,
             bg,
         ));
     }
 
-    lines.push(Line::raw(""));
+    if !compact || inner.height > 10 { lines.push(Line::raw("")); }
 
     // PR row
     match &m.pr {
@@ -1076,7 +1113,7 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
     }
 
     // Implementer & Reviewer rows (with optional Kitty provider avatar)
-    for (label, state, role) in [("Implementer", &m.implementer, &m.m.implementer), ("Reviewer", &m.reviewer, &m.m.reviewer)] {
+    for (label, state, role) in [("Builder", &m.implementer, &m.m.implementer), ("Reviewer", &m.reviewer, &m.m.reviewer)] {
         let gone = role.block.is_some() && state.is_none();
         let st_opt = if role.block.is_none() {
             None
@@ -1117,33 +1154,70 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
         }
     }
 
-    lines.push(kv("Worktree", vec![dim(trunc(&m.m.worktree, w.saturating_sub(12)))]));
-    lines.push(kv("Brief", vec![dim(trunc(&m.m.brief, w.saturating_sub(12)))]));
+    if !compact || lines.len() + 2 <= inner.height as usize {
+        for (key, path) in [("Worktree", &m.m.worktree), ("Brief", &m.m.brief)] {
+            let room = w.saturating_sub(12);
+            let label = if path.width() <= room { path.clone() } else { format!("…{}", tail(path, room.saturating_sub(1))) };
+            lines.push(kv(key, vec![dim(label)]));
+        }
+    }
+    if !compact && m.m.log.len() >= 2 && w >= 30 {
+        let first = m.m.log.first().unwrap().at;
+        let last = m.m.log.last().unwrap().at;
+        if last > first {
+            let cols = w.min(48) as u16;
+            let marks: Vec<u16> = m.m.log.iter().map(|n| {
+                let fraction = (n.at - first) as f64 / (last - first) as f64;
+                (fraction.clamp(0., 1.) * f64::from(cols - 1)).round() as u16
+            }).collect();
+            lines.push(Line::raw(""));
+            lines.push(section_heading("Activity", Some(dim(format!("{} events · {} min", marks.len(), (last - first) / 60_000))), w, BG_SURFACE));
+            if let Some(g) = &mut app.graphics {
+                let id = g.ribbon(cols, 0, &marks, ACCENT);
+                gfx_slots.push((lines.len(), 0, cols, id, BG_SURFACE));
+                lines.push(Line::raw(""));
+            } else {
+                let ticks: String = (0..cols).map(|i| if marks.contains(&i) { '●' } else { '─' }).collect();
+                lines.push(Line::from(Span::styled(ticks, Style::new().fg(ACCENT))));
+            }
+            let time = |at| chrono::DateTime::from_timestamp_millis(at)
+                .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
+            lines.push(Line::from(vec![dim(time(first)), Span::raw(" ".repeat(cols as usize - 10)), dim(time(last))]));
+        }
+    }
 
     // Findings section with summary + segmented breakdown bar + exact scroll anchor
     let open: Vec<_> = m.threads.iter().filter(|t| !t.resolved).collect();
     let mut selected_finding_line: Option<usize> = None;
-
-    if !open.is_empty() {
-        let mut keep_n = 0usize;
-        let mut drop_n = 0usize;
-        let mut pend_n = 0usize;
-        for t in &open {
-            match m.m.verdicts.get(&t.id).map(|j| j.verdict) {
-                Some(Verdict::Keep) => keep_n += 1,
-                Some(Verdict::Drop) => drop_n += 1,
-                None => pend_n += 1,
+    let place = |f: &mut Frame, inner: Rect, scroll: u16, slots: &mut Vec<(usize, u16, u16, u32, Color)>| {
+        for (line, x, width, id, bg) in slots.drain(..) {
+            if let Some(y) = line.checked_sub(scroll as usize).filter(|&r| r < inner.height as usize)
+                && x + width <= inner.width
+            {
+                graphics::place(f.buffer_mut(), Rect::new(inner.x + x, inner.y + y as u16, width, 1), id, bg);
             }
         }
+    };
+    if app.wide {
+        f.render_widget(Paragraph::new(std::mem::take(&mut lines)).block(block), workspace);
+        place(f, inner, 0, &mut gfx_slots);
+        let title = if app.verdicts.is_some() { "Fix or drop" } else if open.is_empty() { "Activity" } else { "Review" };
+        block = panel(title, app.verdicts.is_some(), None);
+    }
+    let inner = block.inner(review);
+    let w = inner.width as usize;
 
-        lines.push(Line::raw(""));
+    if !open.is_empty() {
+        let [keep_n, drop_n, pend_n] = map::weave(m).decisions;
+
+        if !app.wide { lines.push(Line::raw("")); }
         let bar_cols = 14usize.min(w / 4);
         let summary_text = format!("{keep_n} fix · {drop_n} drop · {pend_n} pending");
         let heading_idx = lines.len();
         let mut hspans = vec![
             Span::styled(format!("FINDINGS · {}", open.len()), Style::new().fg(DIM).bold()),
             Span::styled("  ", Style::new().bg(BG_SURFACE)),
-            Span::styled(summary_text, Style::new().fg(FAINT)),
+            Span::styled(summary_text, Style::new().fg(TEXT_SOFT)),
         ];
         let used_h: usize = hspans.iter().map(|s| s.width()).sum();
         if bar_cols >= 6 && used_h + bar_cols + 2 <= w {
@@ -1162,7 +1236,9 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
             }
         }
         lines.push(pad_line(hspans, w, BG_SURFACE));
-        lines.push(Line::from(Span::styled("─".repeat(w), Style::new().fg(BORDER_SUBTLE))));
+        if !compact {
+            lines.push(Line::from(Span::styled("─".repeat(w), Style::new().fg(BORDER_SUBTLE))));
+        }
 
         for (i, t) in open.iter().enumerate() {
             let sel = app.verdicts == Some(i);
@@ -1175,7 +1251,7 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
                 Some(Verdict::Drop) => pill("✗ drop", RED, RED_BG),
                 None => pill("· pending", AMBER, AMBER_BG),
             };
-            let sent = j.and_then(|j| j.sent).map(|r| format!(" r{r}")).unwrap_or_default();
+            let sent = j.and_then(|j| j.sent).map(|r| format!(" pass {r}")).unwrap_or_default();
             let bg = if sel { BG_SELECTED } else { BG_SURFACE };
             let first = t.comments.first();
             let body = first.map(|c| c.body.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
@@ -1199,7 +1275,7 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
             lines.push(pad_line(head, w, bg));
 
             let body_w = w.saturating_sub(4);
-            let limit = if sel { body_w * 4 } else { body_w * 2 };
+            let limit = if compact { body_w } else if sel { body_w * 4 } else { body_w * 2 };
             for chunk in wrap(&trunc(&body, limit), body_w) {
                 lines.push(pad_line(
                     vec![
@@ -1221,13 +1297,18 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
                 ));
             }
             // Quiet breathing gap between findings
-            lines.push(pad_line(vec![], w, BG_SURFACE));
+            if !compact { lines.push(pad_line(vec![], w, BG_SURFACE)); }
         }
     }
 
-    if !m.m.log.is_empty() {
+    let show_log = !compact || open.is_empty() || lines.len() + 3 <= inner.height as usize;
+    if !m.m.log.is_empty() && (!open.is_empty() || !app.wide) && show_log {
         lines.push(Line::raw(""));
         lines.push(section_heading("ACTIVITY", None, w, BG_SURFACE));
+    }
+    if m.m.log.is_empty() && open.is_empty() {
+        lines.push(Line::from(dim("No activity yet.")));
+    } else if show_log {
         for n in m.m.log.iter().rev().take(8) {
             let t = chrono::DateTime::from_timestamp_millis(n.at)
                 .map(|d| d.with_timezone(&chrono::Local).format("%d %b %H:%M").to_string())
@@ -1245,20 +1326,8 @@ fn mission_detail(f: &mut Frame, app: &mut App, m: &MissionView, area: Rect) {
         _ => 0,
     };
 
-    f.render_widget(Paragraph::new(lines).block(block).scroll((scroll, 0)), area);
-
-    // Place Kitty graphics slots that are currently visible inside `inner`.
-    if app.graphics.is_some() {
-        for (line_idx, col_off, cols, id, bg) in gfx_slots {
-            if line_idx >= scroll as usize {
-                let rel_y = (line_idx - scroll as usize) as u16;
-                if rel_y < inner.height && col_off + cols <= inner.width {
-                    let rect = Rect { x: inner.x + col_off, y: inner.y + rel_y, width: cols, height: 1 };
-                    graphics::place(f.buffer_mut(), rect, id, bg);
-                }
-            }
-        }
-    }
+    f.render_widget(Paragraph::new(lines).block(block).scroll((scroll, 0)), review);
+    place(f, inner, scroll, &mut gfx_slots);
 }
 
 fn wrap(s: &str, w: usize) -> Vec<String> {
@@ -1295,8 +1364,11 @@ fn agent_detail(f: &mut Frame, app: &mut App, area: Rect) {
             ],
         );
     };
-    let focused = !app.wide && app.detail;
-    let block = panel("Agent", focused, g.app.as_ref().map(|a| Span::styled(a.clone(), Style::new().fg(DIM).bg(BG_SURFACE))));
+    let selected = match app.selected() {
+        Some(Row::Card(_, _, i)) => g.cards.get(i),
+        _ => None,
+    };
+    let block = panel("Agent", app.detail, None);
     let inner = block.inner(area);
     let w = inner.width as usize;
     let has_gfx = app.graphics.is_some();
@@ -1326,6 +1398,16 @@ fn agent_detail(f: &mut Frame, app: &mut App, area: Rect) {
         BG_SURFACE,
     ));
 
+    if let Some(card) = selected {
+        let pr = &card.pr;
+        let label = format!("{}#{}  ", pr.repo, pr.number);
+        lines.push(Line::from(vec![
+            Span::styled(label.clone(), Style::new().fg(ACCENT).bold()),
+            soft(trunc(&pr.title, w.saturating_sub(label.width()))),
+        ]));
+        lines.push(Line::from(vec![ci_glyph(pr.checks.as_deref()), soft(format!("  {} open threads  ", pr.open_threads)), column_pill(card.column, card.reason)]));
+    }
+
     if let Some(p) = &g.agent {
         let mut sub = Vec::new();
         if has_gfx {
@@ -1335,10 +1417,6 @@ fn agent_detail(f: &mut Frame, app: &mut App, area: Rect) {
         sub.push(state_glyph(app, p.status.as_deref()));
         sub.push(Span::raw(" "));
         sub.push(soft(g.app.clone().unwrap_or_else(|| "terminal".into())));
-        let wt = waited(p.since, now_ms());
-        if !wt.is_empty() {
-            sub.push(dim(format!(" · {wt}")));
-        }
         lines.push(Line::from(sub));
 
         if let Some(msg) = &p.msg {
@@ -1372,13 +1450,13 @@ fn agent_detail(f: &mut Frame, app: &mut App, area: Rect) {
             lines.push(kv("Branch", vec![Span::styled(b.clone(), Style::new().fg(ACCENT))]));
         }
         if let Some(m) = app.view.missions.iter().find(|m| [&m.m.implementer.block, &m.m.reviewer.block].iter().any(|b| b.as_deref() == Some(&p.block))) {
-            lines.push(kv("Mission", vec![Span::styled(m.m.title.clone(), Style::new().fg(ACCENT).bold())]));
+            lines.push(kv("Change", vec![Span::styled(m.m.title.clone(), Style::new().fg(ACCENT).bold())]));
         }
     } else {
         lines.push(Line::from(dim("This agent has ended; its PRs stay linked here.")));
     }
 
-    if !g.cards.is_empty() {
+    if selected.is_none() && !g.cards.is_empty() {
         lines.push(Line::raw(""));
         lines.push(section_heading("PULL REQUESTS", Some(faint(format!("{}", g.cards.len()))), w, BG_SURFACE));
         for c in &g.cards {
@@ -1431,10 +1509,10 @@ fn issue_detail(f: &mut Frame, app: &App, area: Rect) {
             lines.push(Line::from(vec![Span::styled("  • ", Style::new().fg(ACCENT)), dim(q.clone())]));
         }
         lines.push(Line::raw(""));
-        lines.push(Line::from(vec![keycap("↵"), dim(" start a mission from an issue   "), keycap("R"), dim(" refresh")]));
-        return empty(f, area, "Triage", &lines);
+        lines.push(Line::from(vec![keycap("↵"), dim(" start a change   "), keycap("R"), dim(" refresh")]));
+        return empty(f, area, "Issues", &lines);
     };
-    let focused = !app.wide && app.detail;
+    let focused = app.detail;
     let is = &app.view.issues[i];
     let age = crate::board::parse_ms(&is.updated_at).map(|at| waited(Some(at), now_ms())).unwrap_or_default();
     let block = panel("Issue", focused, if age.is_empty() { None } else { Some(Span::styled(format!("updated {age}"), Style::new().fg(DIM).bg(BG_SURFACE))) });
@@ -1497,7 +1575,10 @@ fn apply_scrim(f: &mut Frame, area: Rect) {
         for x in area.x..area.x + area.width {
             let cell = &mut buf[(x, y)];
             cell.set_bg(BG_SCRIM);
-            cell.set_fg(Color::Rgb(54, 60, 80));
+            if graphics::Graphics::image_cell(cell.symbol()).is_some() {
+                cell.set_symbol(" ");
+            }
+            cell.set_fg(Color::Rgb(47, 66, 78));
             cell.modifier.remove(Modifier::BOLD);
         }
     }
@@ -1505,15 +1586,15 @@ fn apply_scrim(f: &mut Frame, area: Rect) {
 
 fn dialog(title: &str, color: Color) -> Block<'static> {
     Block::new()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(color).bg(BG_ELEVATED))
+        .borders(Borders::TOP)
+        .border_style(Style::new().fg(BORDER_FOCUS).bg(BG_ELEVATED))
         .style(Style::new().bg(BG_ELEVATED))
         .title(Line::from(vec![
-            Span::styled(" ◆ ", Style::new().fg(color).bg(BG_ELEVATED).bold()),
+            Span::styled(" ≋ ", Style::new().fg(BG_BASE).bg(color).bold()),
+            Span::raw(" "),
             Span::styled(format!("{title} "), Style::new().fg(TEXT).bg(BG_ELEVATED).bold()),
         ]))
-        .padding(Padding::new(2, 2, 1, 0))
+        .padding(Padding::new(3, 3, 1, 1))
 }
 
 /// Styles and pre-wraps captured agent screen lines inside the Question modal so tinted diff
@@ -1552,8 +1633,8 @@ fn modal_footer(items: &[(&str, &str)], w: usize) -> Line<'static> {
         if i > 0 {
             spans.push(Span::styled("  ", Style::new().bg(BG_ELEVATED)));
         }
-        spans.push(keycap(k));
-        spans.push(Span::styled(format!(" {what}"), Style::new().fg(DIM).bg(BG_ELEVATED)));
+        spans.push(if i == 0 { pill(k, BG_BASE, ACCENT) } else { keycap(k) });
+        spans.push(soft(format!(" {what}")));
     }
     pad_line(spans, w, BG_ELEVATED)
 }
@@ -1563,8 +1644,8 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
 
     match m {
         Modal::Help => {
-            let two_col = area.width >= 106 && area.height >= 20;
-            let (mw, mh) = if two_col { (114, 18) } else { (74, 28) };
+            let two_col = area.width >= 80 && area.height >= 20;
+            let (mw, mh) = if two_col { (112, 20) } else { (74, 32) };
             let r = centered(area, mw, mh);
             f.render_widget(Clear, r);
             let blk = dialog("Keyboard shortcuts", ACCENT);
@@ -1575,32 +1656,34 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
 
             let left_rows: &[(&str, &str)] = &[
                 ("NAVIGATION", ""),
-                ("1 2 3 / tab", "Missions, Agents, Triage"),
+                ("1 2 3 / tab", "Changes, Agents, Issues"),
                 ("j k ↑ ↓", "move selection"),
-                ("n", "new mission"),
+                ("space", "toggle detail"),
+                ("n", "new change"),
                 ("R", "refresh Rex and GitHub"),
                 ("q", "quit"),
                 ("", ""),
                 ("AGENTS", ""),
-                ("↵ · a · s", "go to, answer, say something"),
-                ("c · t · o", "send CI failure, threads, open PR"),
+                ("↵ · a · s", "go to, answer, message"),
+                ("c · t · o", "CI, threads, open PR"),
                 ("", ""),
-                ("TRIAGE", ""),
-                ("↵ · o", "start mission from issue, open"),
+                ("ISSUES", ""),
+                ("↵ · o", "new change, open issue"),
             ];
             let right_rows: &[(&str, &str)] = &[
-                ("MISSIONS", ""),
-                ("d · e · X", "dispatch, edit brief, discard"),
-                ("f", "give verdicts on findings"),
-                ("s", "send verdict round to implementer"),
-                ("r", "start next review round now"),
-                ("g · G", "go to implementer / reviewer"),
-                ("a · c · o", "answer, send CI failure, open PR"),
-                ("x", "close out panes, worktree, branch"),
+                ("CHANGES", ""),
+                ("d · e · X", "start, edit, discard"),
+                ("f", "decide on findings"),
+                ("s", "send feedback"),
+                ("r", "start review pass"),
+                ("g · G", "builder, reviewer"),
+                ("a · c · o", "answer, CI, open PR"),
+                ("x", "finish and clean up"),
                 ("", ""),
-                ("VERDICTS", ""),
-                ("y · n · u", "fix, drop with reason, undo"),
-                ("s · esc", "send round, return to missions"),
+                ("FINDINGS", ""),
+                ("y · n · u", "fix, drop, undo"),
+                ("o", "open thread"),
+                ("s · esc", "send feedback, back"),
             ];
 
             let build_rows = |rows: &[(&str, &str)], w: usize| -> Vec<Line<'static>> {
@@ -1637,15 +1720,22 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let fw = foot.width as usize;
             let flines = vec![
                 Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
-                modal_footer(&[("esc", "close"), ("?", "close")], fw),
+                modal_footer(&[("esc / ?", "close")], fw),
             ];
             f.render_widget(Paragraph::new(flines), foot);
         }
-        Modal::Confirm { text, .. } => {
-            let lines_count = text.lines().count() as u16;
-            let r = centered(area, 68, (lines_count + 7).clamp(9, 15));
+        Modal::Confirm { text, then } => {
+            let width = area.width.saturating_sub(8).clamp(1, 72);
+            let lines_count: usize = text.lines().flat_map(|l| wrap(l, width as usize))
+                .map(|s| s.width().max(1).div_ceil(width as usize)).sum();
+            let r = centered(area, width + 6, (lines_count + 6).min(area.height as usize) as u16);
             f.render_widget(Clear, r);
-            let blk = dialog("Confirm", AMBER);
+            let (title, yes, no) = match then {
+                crate::app::Confirm::Dispatch(_) => ("Start change", "start", "keep draft"),
+                crate::app::Confirm::CloseOut(_) => ("Finish change", "finish", "cancel"),
+                crate::app::Confirm::Discard(_) => ("Discard draft", "discard", "cancel"),
+            };
+            let blk = dialog(title, AMBER);
             let inner = blk.inner(r);
             f.render_widget(blk, r);
             let [body, foot] = Layout::vertical([Constraint::Min(2), Constraint::Length(2)]).areas(inner);
@@ -1654,20 +1744,11 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let fw = foot.width as usize;
             let flines = vec![
                 Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
-                pad_line(
-                    vec![
-                        pill("y", GREEN, GREEN_BG),
-                        Span::styled(" confirm   ", Style::new().fg(TEXT_SOFT).bg(BG_ELEVATED)),
-                        pill("n", RED, RED_BG),
-                        Span::styled(" cancel", Style::new().fg(DIM).bg(BG_ELEVATED)),
-                    ],
-                    fw,
-                    BG_ELEVATED,
-                ),
+                modal_footer(&[("y / ↵", yes), ("n / esc", no)], fw),
             ];
             f.render_widget(Paragraph::new(flines), foot);
         }
-        Modal::Input { title, text, .. } => {
+        Modal::Input { title, text, then } => {
             let r = centered(area, 74, 10);
             f.render_widget(Clear, r);
             let blk = dialog(title, ACCENT);
@@ -1692,7 +1773,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let fw = foot.width as usize;
             let flines = vec![
                 Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
-                modal_footer(&[("↵", "send"), ("alt-↵", "new line"), ("esc", "cancel")], fw),
+                modal_footer(&[("↵", if matches!(then, crate::app::After::Drop { .. }) { "save reason" } else { "send" }), ("alt-↵", "new line"), ("esc", "cancel")], fw),
             ];
             f.render_widget(Paragraph::new(flines), foot);
         }
@@ -1754,7 +1835,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let inner_w = max_w.saturating_sub(6).max(1) as usize;
             let wrapped: usize = text.lines().map(|l| l.width().max(1).div_ceil(inner_w)).sum();
             let want = (wrapped + targets.len().max(1) + 10) as u16;
-            let r = centered(area, max_w, want.clamp(14, area.height.saturating_sub(2)));
+            let r = centered(area, max_w, want.max(14));
             f.render_widget(Clear, r);
             let blk = dialog(title, ACCENT);
             let inner = blk.inner(r);
@@ -1794,109 +1875,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             lines.push(modal_footer(&[("↵", "send"), ("e", "edit first"), ("space", "scroll"), ("esc", "cancel")], bw));
             f.render_widget(Paragraph::new(lines), bottom);
         }
-        Modal::Form(form) => {
-            let fam = |i: usize| crate::settings::family(form.fields[i].text.split_once(':').map_or("", |x| x.1));
-            let same_fam = fam(crate::app::F_IMPL) == fam(crate::app::F_REVIEW);
-            let h = if same_fam { 19 } else { 17 };
-            let r = centered(area, 82, h);
-            f.render_widget(Clear, r);
-            let blk = dialog("New mission", ACCENT);
-            let inner = blk.inner(r);
-            f.render_widget(blk, r);
-            let [body, foot] = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).areas(inner);
-            let bw = body.width as usize;
-
-            let mut lines = Vec::new();
-            for (i, fl) in form.fields.iter().enumerate() {
-                let on = i == form.at;
-                let label = Span::styled(
-                    format!("{:<13}", fl.label),
-                    if on { Style::new().fg(ACCENT).bg(BG_ELEVATED).bold() } else { Style::new().fg(DIM).bg(BG_ELEVATED) },
-                );
-                let field_w = bw.saturating_sub(13);
-                if fl.choices.is_empty() {
-                    let hint = match (i, fl.text.is_empty()) {
-                        (crate::app::F_BRANCH, true) => "derived from title",
-                        (crate::app::F_REPO, true) => "owner/name",
-                        (crate::app::F_SOURCE, true) => "issue link or ticket key (optional)",
-                        _ => "",
-                    };
-                    let well_bg = if on { BG_BASE } else { BG_SURFACE };
-                    let mut spans = vec![label, Span::styled(" ", Style::new().bg(well_bg))];
-                    let shown = trunc(&fl.text, field_w.saturating_sub(3));
-                    let mut inside_w = 1 + shown.width();
-                    spans.push(Span::styled(shown, Style::new().fg(if on { TEXT } else { TEXT_SOFT }).bg(well_bg)));
-                    if on {
-                        spans.push(Span::styled("▏", Style::new().fg(ACCENT).bg(well_bg).bold()));
-                        inside_w += 1;
-                    }
-                    if !hint.is_empty() {
-                        let htxt = trunc(hint, field_w.saturating_sub(inside_w + 1));
-                        inside_w += htxt.width();
-                        spans.push(Span::styled(htxt, Style::new().fg(FAINT).bg(well_bg)));
-                    }
-                    if inside_w < field_w {
-                        spans.push(Span::styled(" ".repeat(field_w - inside_w), Style::new().bg(well_bg)));
-                    }
-                    lines.push(Line::from(spans));
-                } else {
-                    let f_name = fam(i);
-                    let well_bg = if on { BG_SELECTED } else { BG_SURFACE };
-                    let f_pill = pill(f_name, DIM, NEUTRAL_BG);
-                    let auto_other = i == crate::app::F_REVIEW && !form.reviewer_touched && !same_fam;
-                    let val_s = fl.text.clone();
-                    let mut spans = vec![
-                        label,
-                        Span::styled(if on { " ‹ " } else { "   " }, Style::new().fg(ACCENT).bg(well_bg).bold()),
-                        Span::styled(val_s.clone(), Style::new().fg(TEXT).bg(well_bg).bold()),
-                        Span::styled(if on { " › " } else { "   " }, Style::new().fg(ACCENT).bg(well_bg).bold()),
-                    ];
-                    let used = 6 + val_s.width();
-                    let auto_tag = if auto_other {
-                        if used + 21 + f_pill.width() + 2 <= field_w {
-                            Some("auto · other family")
-                        } else if used + 6 + f_pill.width() + 2 <= field_w {
-                            Some("auto")
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    let tag_w = auto_tag.map(|t| t.width() + 2).unwrap_or(0);
-                    let gap = field_w.saturating_sub(used + tag_w + f_pill.width() + 1);
-                    if gap > 0 {
-                        spans.push(Span::styled(" ".repeat(gap), Style::new().bg(well_bg)));
-                    }
-                    if let Some(t) = auto_tag {
-                        spans.push(Span::styled(t, Style::new().fg(CYAN).bg(well_bg)));
-                        spans.push(Span::styled("  ", Style::new().bg(well_bg)));
-                    }
-                    spans.push(f_pill);
-                    spans.push(Span::styled(" ", Style::new().bg(well_bg)));
-                    lines.push(Line::from(spans));
-                }
-                lines.push(Line::raw(""));
-            }
-            if same_fam {
-                lines.push(pad_line(
-                    vec![
-                        Span::styled("▎ ", Style::new().fg(AMBER).bg(AMBER_BG).bold()),
-                        Span::styled("Reviewer uses the same model family as the implementer.", Style::new().fg(AMBER).bg(AMBER_BG)),
-                    ],
-                    bw,
-                    AMBER_BG,
-                ));
-            }
-            f.render_widget(Paragraph::new(lines), body);
-
-            let fw = foot.width as usize;
-            let flines = vec![
-                Line::from(Span::styled("─".repeat(fw), Style::new().fg(BORDER).bg(BG_ELEVATED))),
-                modal_footer(&[("tab", "next"), ("← →", "choose"), ("ctrl-s", "write brief"), ("esc", "cancel")], fw),
-            ];
-            f.render_widget(Paragraph::new(flines), foot);
-        }
+        Modal::Form(_) => unreachable!("the brief editor occupies the whole screen"),
     }
 }
 
@@ -1926,11 +1905,92 @@ mod tests {
         let threads = vec![thread("a", "src/retry.rs", "major: the backoff never caps, so a dead endpoint retries forever"), thread("b", "src/lib.rs", "minor: rename `go` to `deliver`")];
         let mut m = Mission { id: "retry".into(), title: "Retry webhook deliveries".into(), repo: "acme/billing-api".into(), branch: "467-retry-webhooks".into(), base: "main".into(), worktree: "~/.worktrees/billing-api/467-retry-webhooks".into(), brief: "~/.config/rex/orchestrator/briefs/retry.md".into(), dispatched: true, round: 1, implementer: Role { agent: "claude:opus".into(), block: Some("b1".into()) }, reviewer: Role { agent: "codex:gpt-6.2-sol".into(), block: Some("b2".into()) }, pr: Some(pr.url.clone()), ..Default::default() };
         m.verdicts.insert("b".into(), Judged { verdict: crate::rounds::Verdict::Drop, note: "the name matches the public API".into(), sent: None });
-        let mv = MissionView { m, status: Status { stage: Stage::Verdicts, needs: Some("1 finding needs a verdict".into()), next: Next::Nothing }, pr: Some(pr.clone()), threads, implementer: Some("idle".into()), reviewer: Some("done".into()) };
+        let mv = MissionView { m, status: Status { stage: Stage::Verdicts, needs: Some("1 finding needs a decision".into()), next: Next::Nothing }, pr: Some(pr.clone()), threads, implementer: Some("idle".into()), reviewer: Some("done".into()) };
         let agent = Pane { block: "b1".into(), status: Some("blocked".into()), app: Some("claude-code".into()), msg: Some("Allow edit to src/retry.rs?".into()), name: "Retry webhook deliveries".into(), ..Default::default() };
         let group = Group { id: "b1".into(), agent: Some(agent), name: "Retry webhook deliveries".into(), app: Some("claude-code".into()), ended: false, cards: vec![Card { pr, column: Column::Review, reason: None, fixer: None }] };
         app.view = View { missions: vec![mv], sessions: vec![SessionView { id: "s".into(), short: "a1b2c3".into(), label: "billing".into(), groups: vec![group], older: 0 }], needs: 2, connected: true, ..Default::default() };
         app
+    }
+
+    #[test]
+    fn unicode_map_keeps_independent_checks_passes_and_stage_labels_at_100x30() {
+        let mut app = demo();
+        app.view = crate::demo::view();
+        let map = screen(&mut app, 100, 30);
+        assert!(map.contains("CI ✓") && map.contains("CI ✗") && map.contains("CI …"));
+        assert!(map.lines().any(|l| l.matches('↻').count() == 2 && l.contains("pass 2")));
+        assert!(map.contains("1 fix · 1 drop · 1 pending"));
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
+        let expanded = screen(&mut app, 100, 30);
+        assert!(expanded.contains("4 events") && !expanded.contains("DRAFTS"));
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        assert!(screen(&mut app, 100, 30).contains("DRAFTS"));
+
+        app.view.missions = vec![app.mission().unwrap().clone(); 18];
+        app.view.missions[0].m.title = "Last visible change".into();
+        app.on_key(KeyEvent::from(KeyCode::End));
+        let scrolled = screen(&mut app, 100, 30);
+        assert!(scrolled.lines().any(|l| l.contains("NEEDS YOU") && l.contains("Build") && l.contains("Ready")));
+        assert!(scrolled.lines().any(|l| l.contains("Last visible change") && l.contains("Decide")));
+    }
+
+    #[test]
+    fn issue_draft_explains_the_branch_pairing_and_start_boundary() {
+        let mut app = demo();
+        app.view = crate::demo::view();
+        app.view.settings.auto_review = false;
+        let issue = &app.view.issues[0];
+        let branch = crate::mission::branch_for(&issue.title, Some(&issue.url));
+        app.on_key(KeyEvent::from(KeyCode::Char('3')));
+        app.on_key(KeyEvent::from(KeyCode::Enter));
+        let draft = screen(&mut app, 100, 30);
+        for label in ["acme/billing-api#481", "that day.", &branch, "Builder", "Reviewer", "different model family",
+                      "No agent starts yet", "Press r to start a review"] {
+            assert!(draft.contains(label), "{label} not visible:\n{draft}");
+        }
+        app.on_key(KeyEvent::from(KeyCode::Tab));
+        app.on_key(KeyEvent::from(KeyCode::Left));
+        let manual = screen(&mut app, 100, 30);
+        assert!(manual.contains("manual") && manual.contains("Same model family"));
+        app.on_key(KeyEvent::from(KeyCode::Tab));
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), crossterm::event::KeyModifiers::CONTROL));
+        assert!(screen(&mut app, 100, 30).contains("Original issue #481"));
+    }
+
+    #[test]
+    fn agent_tiles_scroll_prs_and_show_the_selected_title_in_detail() {
+        let mut app = demo();
+        let groups = &mut app.view.sessions[0].groups;
+        let mut other = groups[0].clone();
+        other.name = "Second agent".into();
+        other.cards.clear();
+        groups[0].cards = vec![groups[0].cards[0].clone(); 7];
+        let last = &mut groups[0].cards[6].pr;
+        last.number = 782;
+        last.title = "Cap webhook retries at expiry".into();
+        groups.push(other);
+        app.on_key(KeyEvent::from(KeyCode::Char('2')));
+        for _ in 0..7 {
+            app.on_key(KeyEvent::from(KeyCode::Down));
+        }
+        let wall = screen(&mut app, 100, 30);
+        assert!(wall.lines().any(|l| l.contains("Retry webhook deliveries") && l.contains("Second agent")));
+        assert!(wall.lines().any(|l| l.contains("└─ #782")));
+        assert!(wall.contains("acme/billing-api#782  Cap webhook retries at expiry"));
+        app.on_key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(app.group().unwrap().name, "Second agent");
+    }
+
+    #[test]
+    fn dialog_backdrop_hides_kitty_placements_until_dismissed() {
+        let mut app = demo();
+        app.graphics = Some(graphics::Graphics::for_demo());
+        let map = screen(&mut app, 100, 30);
+        assert!(map.contains('\u{10EEEE}'));
+        app.on_key(KeyEvent::from(KeyCode::Char('?')));
+        assert!(!screen(&mut app, 100, 30).contains('\u{10EEEE}'));
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(screen(&mut app, 100, 30), map);
     }
 
     #[test]
@@ -1940,8 +2000,8 @@ mod tests {
         if std::env::var("SHOW").is_ok() {
             println!("{s}");
         }
-        assert!(s.contains("Mission control") && s.contains("2 need you"));
-        assert!(s.contains("Retry webhook deliveries") && s.contains("Verdicts"));
+        assert!(s.contains("Weft") && s.contains("2 need you"));
+        assert!(s.contains("Retry webhook deliveries") && s.contains("Decide"));
         assert!(s.contains("FINDINGS · 2") && s.contains("reason: the name matches the public API"));
         app.on_key(KeyEvent::from(KeyCode::Char('2')));
         let s = screen(&mut app, 140, 36);
@@ -2021,7 +2081,7 @@ mod tests {
         let mut app = App::new(tx);
         app.view = v;
         let rows = app.mission_rows();
-        let in_flight_pos = rows.iter().position(|r| matches!(r, Row::Heading(h) if h.starts_with("In flight"))).unwrap();
+        let in_flight_pos = rows.iter().position(|r| matches!(r, Row::Heading(h) if h.starts_with("In progress"))).unwrap();
         let export_pos = rows.iter().position(|r| matches!(r, Row::Mission(i) if app.view.missions[*i].m.id == "export-rounding")).unwrap();
         assert!(export_pos < in_flight_pos, "blocked export-rounding must appear under Needs you");
     }
@@ -2058,15 +2118,14 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(tx);
         app.view = crate::demo::view();
+        let map = screen(&mut app, 150, 40);
+        assert!(map.contains("Merged") && !map.contains(" Closed "));
+        app.on_key(KeyEvent::from(KeyCode::Char(' ')));
         let s = screen(&mut app, 150, 40);
         let top_detail: String = s.lines().take(10).collect::<Vec<_>>().join("\n");
-        assert!(top_detail.contains("Verdicts r1 ↻"), "repeating loop stepper missing round/loop marker:\n{top_detail}");
-        assert!(!top_detail.contains("round 1"), "duplicate 'round 1' should not appear in detail header/subtitle:\n{top_detail}");
-        // Detail title line (row 3) must not repeat the stage pill (`Verdicts` only appears once on that row, in the list pane).
-        let title_row = s.lines().nth(4).unwrap_or("");
-        assert_eq!(title_row.matches("Verdicts").count(), 1, "stage pill duplicated in detail title row: {title_row}");
-        // Done mission says Merged (or Closed out), never bare Closed.
-        assert!(s.contains("Merged") && !s.contains(" Closed "));
+        assert!(top_detail.contains("Decide pass 1 ↻"), "repeating loop stepper missing pass/loop marker:\n{top_detail}");
+        assert_eq!(top_detail.matches("pass 1").count(), 1, "duplicate pass in detail header:\n{top_detail}");
+        assert_eq!(top_detail.matches("Decide").count(), 1, "stage duplicated: {top_detail}");
     }
 
     #[test]
@@ -2108,6 +2167,6 @@ mod tests {
         // New mission form marks reviewer as auto-picked from another model family.
         app.on_key(KeyEvent::from(KeyCode::Enter));
         let form_screen = screen(&mut app, 150, 40);
-        assert!(form_screen.contains("auto · other family"), "missing auto reviewer marker:\n{form_screen}");
+        assert!(form_screen.contains("Auto-picked a different model family"), "missing auto reviewer marker:\n{form_screen}");
     }
 }

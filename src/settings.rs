@@ -1,10 +1,10 @@
-//! settings.json in mission control's folder (~/.config/rex/orchestrator). Every key is optional.
+//! settings.json in Weft's folder (~/.config/rex/orchestrator). Every key is optional.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// A coding agent mission control can start. `command` is its argv; `{model}` and `{prompt}` are
+/// A coding agent Weft can start. `command` is its argv; `{model}` and `{prompt}` are
 /// filled in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -69,21 +69,21 @@ pub fn default_profiles() -> Vec<Profile> {
 pub struct Settings {
     /// The gh account to use, when it isn't gh's active one.
     pub github_user: Option<String>,
-    /// Where mission worktrees go: <worktrees>/<repo>/<branch>.
+    /// Where worktrees go: <worktrees>/<repo>/<branch>.
     pub worktrees: String,
     /// Where clones are looked for: <dir>/<repo name>, with a matching origin.
     pub code_dirs: Vec<String>,
     /// Clones by "owner/name", for those that aren't in a code dir.
     pub repos: BTreeMap<String, String>,
     pub agents: Vec<Profile>,
-    /// The implementer and reviewer a new mission starts with: "profile:model".
+    /// The builder and reviewer a new change starts with: "profile:model".
     pub implementer: String,
     pub reviewer: String,
-    /// GitHub searches for the Triage view.
+    /// GitHub searches for the Issues view.
     pub triage: Vec<String>,
-    /// Start the reviewer when the implementer has opened its PR, and again after each round.
+    /// Start the reviewer when the builder opens a PR and after each new push.
     pub auto_review: bool,
-    /// Rounds after which mission control asks you before reviewing again.
+    /// Passes after which Weft asks you before reviewing again.
     pub max_rounds: u32,
     pub editor: Option<String>,
 }

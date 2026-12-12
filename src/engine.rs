@@ -1,4 +1,4 @@
-//! The core: one task that owns everything mission control knows, and the only one that changes it.
+//! The core: one task that owns everything Weft knows, and the only one that changes it.
 //! It reads Rex when an event says something changed, asks GitHub when something is in flight,
 //! moves missions along, and publishes a `View` for the UI. Slow work (GitHub, git, starting agents)
 //! runs in spawned tasks that report back as `Internal` messages.
@@ -1037,7 +1037,7 @@ impl Core {
                     if let Some(m) = self.missions.iter_mut().find(|m| m.id == id) {
                         if m.waiting_on == Some(w) {
                             m.waiting_on = None;
-                            m.log.push(Note { at: now_ms(), text: match w { Waiting::Reviewer => "The reviewer finished".into(), Waiting::Implementer => "The implementer finished".into() } });
+                            m.log.push(Note { at: now_ms(), text: match w { Waiting::Reviewer => "The reviewer finished".into(), Waiting::Implementer => "The builder finished".into() } });
                             self.dirty_missions = true;
                         }
                     }
@@ -1045,7 +1045,7 @@ impl Core {
             }
             Internal::Issues(r) => match r {
                 Ok(list) => {
-                    self.issues_state = if list.is_empty() { "Nothing to triage".into() } else { String::new() };
+                    self.issues_state = if list.is_empty() { "No matching issues".into() } else { String::new() };
                     self.issues = list;
                 }
                 Err(e) => self.issues_state = e,
@@ -1058,13 +1058,13 @@ impl Core {
                         m.window = Some(window);
                         m.dispatched = true;
                         m.waiting_on = Some(Waiting::Implementer);
-                        m.log.push(Note { at: now_ms(), text: format!("Dispatched to {}", m.implementer.agent) });
-                        let _ = self.ui.send(UiMsg::Info(format!("{} is on its way", m.title)));
+                        m.log.push(Note { at: now_ms(), text: format!("Started with {}", m.implementer.agent) });
+                        let _ = self.ui.send(UiMsg::Info(format!("Started {}", m.title)));
                         self.next_github = Some(Instant::now() + ACTIVE);
                     }
                     Err(e) => {
-                        m.log.push(Note { at: now_ms(), text: format!("Dispatch failed: {e}") });
-                        let _ = self.ui.send(UiMsg::Error(format!("Dispatch failed: {e}")));
+                        m.log.push(Note { at: now_ms(), text: format!("Could not start: {e}") });
+                        let _ = self.ui.send(UiMsg::Error(format!("Could not start: {e}")));
                     }
                 }
                 self.dirty_missions = true;
@@ -1076,7 +1076,7 @@ impl Core {
                         if let Some(b) = block {
                             m.reviewer.block = Some(b);
                         }
-                        m.log.push(Note { at: now_ms(), text: format!("Review round {} started", m.round) });
+                        m.log.push(Note { at: now_ms(), text: format!("Review pass {} started", m.round) });
                     }
                     Err(e) => {
                         // Undo the round, so it can be started again.
@@ -1099,11 +1099,11 @@ impl Core {
                             }
                         }
                         m.waiting_on = Some(Waiting::Implementer);
-                        m.log.push(Note { at: now_ms(), text: format!("Round {} sent: {} finding{}", m.round.max(1), threads.len(), if threads.len() == 1 { "" } else { "s" }) });
-                        let _ = self.ui.send(UiMsg::Info(format!("Round {} sent to the implementer", m.round.max(1))));
+                        m.log.push(Note { at: now_ms(), text: format!("Pass {} sent: {} finding{}", m.round.max(1), threads.len(), if threads.len() == 1 { "" } else { "s" }) });
+                        let _ = self.ui.send(UiMsg::Info(format!("Pass {} sent to the builder", m.round.max(1))));
                     }
                     Err(e) => {
-                        let _ = self.ui.send(UiMsg::Error(format!("The round wasn't sent: {e}")));
+                        let _ = self.ui.send(UiMsg::Error(format!("Feedback wasn't sent: {e}")));
                     }
                 }
                 self.dirty_missions = true;
@@ -1112,8 +1112,8 @@ impl Core {
                 if let Some(m) = self.missions.iter_mut().find(|m| m.id == id) {
                     m.closed_out = true;
                     m.waiting_on = None;
-                    m.log.push(Note { at: now_ms(), text: format!("Closed out. {}", notes.join(" ")) });
-                    let _ = self.ui.send(UiMsg::Info(format!("{} closed out. {}", m.title, notes.join(" "))));
+                    m.log.push(Note { at: now_ms(), text: format!("Finished. {}", notes.join(" ")) });
+                    let _ = self.ui.send(UiMsg::Info(format!("Finished {}. {}", m.title, notes.join(" "))));
                     self.dirty_missions = true;
                 }
             }
@@ -1143,7 +1143,7 @@ impl Core {
         )
     }
 
-    /// Takes the steps missions may take by themselves: starting a review round.
+    /// Takes the steps missions may take by themselves: starting a review pass.
     fn advance(&mut self) {
         if !self.connected {
             return;
@@ -1306,7 +1306,7 @@ impl Core {
             Cmd::Say { block, text } => {
                 let Some((s, b)) = self.world.block(&block) else { return self.err("That pane is gone") };
                 if Some(&b.id) == self.own_block.as_ref() {
-                    return self.err("That's mission control itself");
+                    return self.err("That's Weft itself");
                 }
                 match self.rex.say(&s.id.clone(), &b.id.clone(), text.trim_end()).await {
                     Ok(()) => self.info_msg(format!("Sent {} characters", text.trim_end().chars().count())),
@@ -1386,7 +1386,7 @@ impl Core {
 
     async fn new_mission(&mut self, d: Draft) -> Result<(String, String)> {
         if d.title.trim().is_empty() {
-            bail!("Give the mission a title");
+            bail!("Give the change a title");
         }
         let repo = d.repo.trim().trim_start_matches("https://github.com/").trim_end_matches('/').to_string();
         if repo.split('/').count() != 2 {
@@ -1439,11 +1439,11 @@ impl Core {
     fn dispatch(&mut self, id: &str) {
         let Some(m) = self.missions.iter().find(|m| m.id == id).cloned() else { return };
         if m.dispatched {
-            return self.err("It's on its way already");
+            return self.err("Already started");
         }
         let session = if self.world.sessions.iter().any(|s| s.id == m.session) { m.session.clone() } else { self.own_session().unwrap_or(m.session.clone()) };
         let (rex, tx, settings) = (self.rex.clone(), self.internal_tx.clone(), self.settings.clone());
-        self.info_msg(format!("Dispatching {}…", m.title));
+        self.info_msg(format!("Starting {}…", m.title));
         tokio::spawn(async move {
             let r: Result<(String, String)> = async {
                 if Path::new(&m.worktree).exists() {
@@ -1468,7 +1468,7 @@ impl Core {
         let threads = self.threads.get(id).cloned().unwrap_or_default();
         let open: Vec<&Thread> = threads.iter().filter(|t| !t.resolved).collect();
         if open.iter().any(|t| !m.verdicts.contains_key(&t.id)) {
-            return self.err("Give every finding a verdict first");
+            return self.err("Choose fix or drop for each finding first");
         }
         let items: Vec<(&Thread, Verdict, &str)> = open
             .iter()
@@ -1478,10 +1478,10 @@ impl Core {
             return self.err("Nothing new to send");
         }
         let Some(block) = m.implementer.block.clone().filter(|b| self.world.block(b).is_some()) else {
-            return self.err("The implementer's pane is gone");
+            return self.err("The builder's pane is gone");
         };
         if self.world.block(&block).and_then(|(_, b)| board::agent_of(b)).is_some_and(|a| a.state == "blocked") {
-            return self.err("The implementer asks something: answer it first");
+            return self.err("Answer the builder's question first");
         }
         let text = rounds::round_message(&url, m.round.max(1), &items);
         let ids: Vec<String> = items.iter().map(|(t, _, _)| t.id.clone()).collect();
@@ -1558,7 +1558,7 @@ impl Core {
         if self.dirty_missions {
             self.dirty_missions = false;
             if let Err(e) = write_json(&self.dir.join("missions.json"), &self.missions) {
-                self.error = Some(format!("Can't save missions: {e}"));
+                self.error = Some(format!("Can't save changes: {e}"));
             }
         }
     }
@@ -1570,7 +1570,7 @@ impl Core {
             Some(p) => p.to_vec(),
             None => self.panes(),
         };
-        // Mission control's own session first.
+        // Weft's own session first.
         panes.sort_by_key(|(sid, _)| Some(sid) != own.as_ref());
         let mut sessions = Vec::new();
         for (sid, ps) in &panes {

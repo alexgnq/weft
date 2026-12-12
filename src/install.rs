@@ -5,7 +5,9 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
 const LUA: &str = include_str!("../lua/orchestrator.lua");
-const MARK: &str = "-- Mission control (added by rexo install; rexo uninstall removes it)";
+const MARK: &str = "-- Weft (added by rexo install; rexo uninstall removes it)";
+const OLD_MARK: &str = "-- Mission control (added by rexo install; rexo uninstall removes it)";
+const OLD_HEADER: &str = "-- Opens mission control (the rexo TUI) beside the focused pane, or goes to it when it's open.";
 const REQUIRE: &str = "require(\"orchestrator\")";
 
 /// Rex's init.lua: REX_CONFIG, else $XDG_CONFIG_HOME/rex/init.lua, else ~/.config/rex/init.lua.
@@ -23,7 +25,7 @@ fn lua_string(s: &str) -> String {
 
 /// Ours: a file (or a link to one) that is some version of lua/orchestrator.lua.
 fn is_ours(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|t| t.lines().next() == LUA.lines().next())
+    std::fs::read_to_string(path).is_ok_and(|t| t.lines().next() == LUA.lines().next() || t.lines().next() == Some(OLD_HEADER))
 }
 
 /// Writes orchestrator.lua beside `init` and makes `init` load it with `bin`. Returns what it did.
@@ -34,7 +36,7 @@ pub fn install(init: &Path, bin: &Path) -> Result<Vec<String>> {
     let mut done = Vec::new();
     if lua.symlink_metadata().is_ok() {
         if !is_ours(&lua) {
-            bail!("{} exists and isn't mission control's: move it away, then run rexo install again", lua.display());
+            bail!("{} exists and isn't Weft's: move it away, then run rexo install again", lua.display());
         }
         // Remove first: writing through a link would change the file it points to.
         std::fs::remove_file(&lua)?;
@@ -44,7 +46,7 @@ pub fn install(init: &Path, bin: &Path) -> Result<Vec<String>> {
 
     let text = std::fs::read_to_string(init).unwrap_or_default();
     let line = format!("require(\"orchestrator\").setup{{ bin = {} }}", lua_string(&bin.to_string_lossy()));
-    if text.contains(MARK) {
+    if text.contains(MARK) || text.contains(OLD_MARK) {
         let new = strip(&text);
         std::fs::write(init, append(&new, &line))?;
         done.push(format!("updated the line in {}", init.display()));
@@ -66,11 +68,11 @@ pub fn uninstall(init: &Path) -> Result<Vec<String>> {
             std::fs::remove_file(&lua)?;
             done.push(format!("removed {}", lua.display()));
         } else {
-            done.push(format!("left {}: it isn't mission control's", lua.display()));
+            done.push(format!("left {}: it isn't Weft's", lua.display()));
         }
     }
     let text = std::fs::read_to_string(init).unwrap_or_default();
-    if text.contains(MARK) {
+    if text.contains(MARK) || text.contains(OLD_MARK) {
         std::fs::write(init, strip(&text))?;
         done.push(format!("removed the line from {}", init.display()));
     } else if text.contains(REQUIRE) {
@@ -94,7 +96,7 @@ fn strip(text: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        if lines[i] == MARK {
+        if matches!(lines[i], MARK | OLD_MARK) {
             if out.last().is_some_and(|l| l.is_empty()) {
                 out.pop();
             }
@@ -120,6 +122,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn upgrades_the_previous_palette_action_in_place() {
+        let d = scratch("upgrade");
+        let init = d.join("init.lua");
+        std::fs::write(&init, format!("-- keep\n\n{OLD_MARK}\n{REQUIRE}.setup{{}}\n")).unwrap();
+        std::fs::write(d.join("orchestrator.lua"), OLD_HEADER).unwrap();
+        install(&init, Path::new("/opt/bin/rexo")).unwrap();
+        let text = std::fs::read_to_string(&init).unwrap();
+        assert_eq!(text.matches(REQUIRE).count(), 1);
+        assert!(text.contains(MARK));
+        uninstall(&init).unwrap();
+        assert_eq!(std::fs::read_to_string(&init).unwrap(), "-- keep\n");
     }
 
     #[test]

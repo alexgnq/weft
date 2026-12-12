@@ -51,7 +51,7 @@ pub struct Mission {
     pub reviewer: Role,
     #[serde(default)]
     pub pr: Option<String>,
-    /// Review rounds started.
+    /// Review passes started.
     #[serde(default)]
     pub round: u32,
     /// The PR head the reviewer last reviewed.
@@ -60,7 +60,7 @@ pub struct Mission {
     /// Verdicts by review thread id.
     #[serde(default)]
     pub verdicts: BTreeMap<String, Judged>,
-    /// Who mission control prompted last and hasn't heard back from: set when a prompt goes out,
+    /// Who Weft prompted last and hasn't heard back from: set when a prompt goes out,
     /// cleared once that agent has worked and stopped (agents can sit idle a while before starting).
     #[serde(default)]
     pub waiting_on: Option<Waiting>,
@@ -98,7 +98,7 @@ impl Stage {
             Stage::Draft => "Draft",
             Stage::Building => "Building",
             Stage::Review => "Review",
-            Stage::Verdicts => "Verdicts",
+            Stage::Verdicts => "Decide",
             Stage::Fixing => "Fixing",
             Stage::Ready => "Ready",
             Stage::Merged => "Merged",
@@ -107,7 +107,7 @@ impl Stage {
     }
 }
 
-/// Where a mission stands, what it waits for, and what mission control may do next by itself.
+/// Where a mission stands, what it waits for, and what Weft may do next by itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub stage: Stage,
@@ -141,29 +141,29 @@ pub fn status(m: &Mission, f: &Facts) -> Status {
         return st(Stage::Closed, None);
     }
     if !m.dispatched {
-        return st(Stage::Draft, Some("Dispatch it"));
+        return st(Stage::Draft, Some("Start the build"));
     }
     let asks = |who: Option<&str>| who == Some("blocked");
     let busy = |who: Option<&str>| matches!(who, Some("working" | "blocked"));
     let Some(pr) = f.pr else {
         if asks(f.implementer) {
-            return st(Stage::Building, Some("The implementer asks something"));
+            return st(Stage::Building, Some("Builder has a question"));
         }
         if f.implementer.is_none() {
-            return st(Stage::Building, Some("The implementer's pane is gone, and there's no PR"));
+            return st(Stage::Building, Some("Builder gone, no PR"));
         }
         return st(Stage::Building, None);
     };
     match pr.state.as_str() {
-        "MERGED" => return st(Stage::Merged, Some("Close it out")),
-        "CLOSED" => return st(Stage::Closed, Some("The PR was closed: close it out")),
+        "MERGED" => return st(Stage::Merged, Some("Finish the change")),
+        "CLOSED" => return st(Stage::Closed, Some("Finish the change")),
         _ => {}
     }
     if asks(f.implementer) {
-        return st(Stage::Fixing, Some("The implementer asks something"));
+        return st(Stage::Fixing, Some("Builder has a question"));
     }
     if asks(f.reviewer) {
-        return st(Stage::Review, Some("The reviewer asks something"));
+        return st(Stage::Review, Some("Reviewer has a question"));
     }
     if busy(f.reviewer) || (m.waiting_on == Some(Waiting::Reviewer) && f.reviewer.is_some()) {
         return st(Stage::Review, None);
@@ -175,14 +175,14 @@ pub fn status(m: &Mission, f: &Facts) -> Status {
         return st(if m.round == 0 { Stage::Building } else { Stage::Fixing }, None);
     }
     if unjudged > 0 {
-        return st(Stage::Verdicts, Some(&format!("{} need{} a verdict", plural(unjudged, "finding"), if unjudged == 1 { "s" } else { "" })));
+        return st(Stage::Verdicts, Some(&format!("{} need{} a decision", plural(unjudged, "finding"), if unjudged == 1 { "s" } else { "" })));
     }
     if unsent > 0 {
-        return st(Stage::Verdicts, Some("Send the round"));
+        return st(Stage::Verdicts, Some("Send feedback"));
     }
     if !open.is_empty() {
         // Verdicts sent, threads still open: the implementer has more to do, or forgot to resolve.
-        return st(Stage::Fixing, Some(&format!("{} still open after the round", plural(open.len(), "thread"))));
+        return st(Stage::Fixing, Some(&format!("{} still open", plural(open.len(), "thread"))));
     }
     if pr.failing() {
         return st(Stage::Fixing, Some("CI failed"));
@@ -190,7 +190,7 @@ pub fn status(m: &Mission, f: &Facts) -> Status {
     let reviewed = m.reviewed_head.is_some() && m.reviewed_head == pr.head;
     if !reviewed {
         if m.round >= f.max_rounds {
-            return st(Stage::Review, Some(&format!("{} rounds done: review again?", m.round)));
+            return st(Stage::Review, Some(&format!("{} passes done: review again?", m.round)));
         }
         if f.auto_review {
             return Status { stage: Stage::Review, needs: None, next: Next::Review };
@@ -221,7 +221,7 @@ pub fn slug(s: &str) -> String {
     while out.ends_with('-') {
         out.pop();
     }
-    if out.is_empty() { "mission".into() } else { out }
+    if out.is_empty() { "change".into() } else { out }
 }
 
 /// A branch name for a mission: "<issue number>-<slug>" when it comes from an issue.
@@ -245,7 +245,7 @@ pub const DEFAULT_RULES: &str = "## Rules
 - Tests never touch the real home folder.
 - Production, live clusters and other repos are read-only unless the brief says otherwise.
 - Open a draft PR that says what changed and which checks ran.
-- End with `READY <pr url>` as your last line, and again after every round.
+- End with `READY <pr url>` as your last line, and again after each review pass.
 ";
 
 /// The implementer's brief, for you to edit before it is sent.
@@ -305,7 +305,7 @@ Review {url} (repo {repo}, branch `{branch}`, checked out in `{wt}`). The brief 
 pub fn rereview_prompt(m: &Mission, url: &str, since: Option<&str>) -> String {
     let since = since.map(|s| format!(" since commit {}", &s[..s.len().min(12)])).unwrap_or_default();
     format!(
-        "Review round {}: review only the changes on {url}{since}, with the same rules as before ({}-review.md). End with REVIEWED {url}.",
+        "Review pass {}: review only the changes on {url}{since}, with the same rules as before ({}-review.md). End with REVIEWED {url}.",
         m.round + 1,
         m.brief.trim_end_matches(".md")
     )
@@ -336,7 +336,7 @@ mod tests {
         assert_eq!(status(&mission, &facts(None, &[], None, None)).stage, Stage::Draft);
         let mut mission = m();
         assert_eq!(status(&mission, &facts(None, &[], Some("working"), None)).stage, Stage::Building);
-        assert_eq!(status(&mission, &facts(None, &[], Some("blocked"), None)).needs.as_deref(), Some("The implementer asks something"));
+        assert_eq!(status(&mission, &facts(None, &[], Some("blocked"), None)).needs.as_deref(), Some("Builder has a question"));
 
         // A PR, the implementer done, nothing reviewed: the reviewer starts.
         let p = pr("OPEN", Some("SUCCESS"), "abc");
@@ -354,10 +354,10 @@ mod tests {
         mission.reviewed_head = Some("abc".into());
         let threads = [t("a", false), t("b", false)];
         let s = status(&mission, &facts(Some(&p), &threads, Some("idle"), Some("idle")));
-        assert_eq!((s.stage, s.needs.as_deref()), (Stage::Verdicts, Some("2 findings need a verdict")));
+        assert_eq!((s.stage, s.needs.as_deref()), (Stage::Verdicts, Some("2 findings need a decision")));
         mission.verdicts.insert("a".into(), Judged { verdict: Verdict::Keep, note: String::new(), sent: None });
         mission.verdicts.insert("b".into(), Judged { verdict: Verdict::Drop, note: "fine".into(), sent: None });
-        assert_eq!(status(&mission, &facts(Some(&p), &threads, Some("idle"), Some("idle"))).needs.as_deref(), Some("Send the round"));
+        assert_eq!(status(&mission, &facts(Some(&p), &threads, Some("idle"), Some("idle"))).needs.as_deref(), Some("Send feedback"));
 
         // Sent: the implementer fixes, resolves, pushes a new head; the reviewer goes again.
         for j in mission.verdicts.values_mut() {
@@ -385,13 +385,13 @@ mod tests {
         mission.reviewed_head = Some("old".into());
         let p = pr("OPEN", Some("SUCCESS"), "new");
         let s = status(&mission, &facts(Some(&p), &[], Some("idle"), Some("idle")));
-        assert_eq!((s.next, s.needs.as_deref()), (Next::Nothing, Some("4 rounds done: review again?")));
+        assert_eq!((s.next, s.needs.as_deref()), (Next::Nothing, Some("4 passes done: review again?")));
     }
 
     #[test]
     fn slugs_and_branches() {
         assert_eq!(slug("Fix the login timeout!"), "fix-the-login-timeout");
-        assert_eq!(slug("  ##  "), "mission");
+        assert_eq!(slug("  ##  "), "change");
         assert_eq!(branch_for("Fix login", Some("https://github.com/acme/web/issues/12")), "12-fix-login");
         assert_eq!(branch_for("Fix login", Some("OCTO-7")), "octo-7-fix-login");
         assert_eq!(branch_for("Fix login", None), "fix-login");

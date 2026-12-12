@@ -1,8 +1,8 @@
-# Mission control for Rex: the spec
+# Weft for Rex: the spec
 
-What mission control shows and every rule it follows. Keep it true with each change.
+What Weft shows and every rule it follows. Keep it true with each change.
 
-Mission control is one Rust program (`rexo`) running in a Rex pane. It replaced a Node board and
+Weft is one Rust program (`rexo`) running in a Rex pane. It replaced a Node board and
 palette actions: Rex has no panel API, and a palette can't show live state or hold a dialog open,
 so a full-screen terminal app does both.
 
@@ -12,78 +12,79 @@ so a full-screen terminal app does both.
 |---|---|
 | `src/rex.rs` | The only Rex caller, through the `rex` CLI: the event stream, one persistent `rex do` worker (world, terminal reads, API calls, focus), and pane/key helpers |
 | `src/github.rs` | The only GitHub caller, through `gh api` |
-| `src/engine.rs` | The core: one task owns all state, reads Rex and GitHub, moves missions, publishes a `View` |
-| `src/mission.rs` | Missions: stages, the ready gate, briefs (pure) |
+| `src/engine.rs` | The core: one task owns all state, reads Rex and GitHub, moves changes, publishes a `View` |
+| `src/mission.rs` | Changes: stages, the ready gate, briefs (pure) |
 | `src/board.rs` | Agents and their PRs: owners, columns (pure) |
 | `src/urls.rs`, `src/rounds.rs` | PR links in terminal text; messages for agents; reading an agent's choices (pure) |
 | `src/settings.rs` | settings.json, agent profiles, model families (pure) |
-| `src/app.rs`, `src/ui.rs` | Keys and drawing |
+| `src/app.rs`, `src/ui.rs`, `src/ui/` | Keys and drawing, including the map, agent tiles and new change screen |
 | `src/timing.rs` | Optional `REXO_TIMING=<file>` latency log (no-op when unset) |
-| `src/graphics.rs` | Kitty graphics protocol (`U=1`) detection, procedural RGBA icons/bars, plain-cell fallback |
+| `src/graphics.rs` | Kitty graphics detection and cached `U=1` images for tracks, timelines, bars and icons |
 | `src/install.rs` | `rexo install`/`uninstall`: write the built-in `orchestrator.lua` beside Rex's `init.lua` and add (or remove) one marked line loading it; never writes through a link, never replaces a foreign file |
-| `lua/orchestrator.lua` | The one palette action, Mission Control (⌘⇧O): open or go to the pane labelled `mission control` |
+| `lua/orchestrator.lua` | The one palette action, Weft (⌘⇧O): open or go to the pane labelled `Weft` |
 
 ## Files
 
 All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
 
 - `settings.json`: optional, see README.
-- `missions.json`: every mission.
+- `missions.json`: every change.
 - `board.json`: PRs each session's terminals produced (`found`, with who named it when and who ran
   `gh pr create`), merged and closed PRs (final), rejected references (a week), each folder's
   `origin`, ended agents' names, and the signature each terminal was last read at.
-- `briefs/<mission>.md`, `briefs/<mission>-review.md`, `briefs/_rules.md`.
+- `briefs/<change>.md`, `briefs/<change>-review.md`, `briefs/_rules.md`.
 
 ## Views
 
-- **Missions**: sections Needs you, In flight, Drafts, Done (closed out; displayed as **Merged** when the
-  PR merged, else **Closed out**). Each row shows the stage pill, the repo, the PR with its labeled
-  CI status (`CI ✓`, `CI ✗`, `CI …`), the round (`rN`), and one clear state (what needs you, or the
-  active agent). The detail shows a repeating-loop stepper (`Brief ── Build ── Review / Verdicts /
-  Fixing rN ↻ ── Ready / Merged / Closed out`), an action callout when attention is needed (without
-  repeating the stage pill or round), the PR, both agents and their messages, the worktree, the
-  brief, open findings with a breakdown bar and verdicts, and the log.
-- **Agents**: per session (this one first), each agent and the PRs it created, with labeled CI and
-  a column pill each. Agents that ask come first, the one that has waited longest first.
-- **Triage**: issues from settings' `triage` searches, loaded when the view first opens and with `R`
+- **Changes** groups tracks under Needs you, In progress, Drafts and Finished. The horizontal
+  axis shows stages, not time. Each track splits at Build. The upper strand loops for each
+  review pass, up to five loops with the pass number alongside. Dots sample up to eight open
+  findings, grouped by fix, drop and pending. The lower strand follows CI independently.
+  The text shows the repo, PR, CI, stage and next action or working agent. Detail shows the
+  branch, agents and messages, worktree, brief, exact finding counts, decisions and log.
+  The activity timeline places log entries by timestamp between the first and last event.
+- **Agents** groups tiles by session, this session first. Agents that ask come first, longest
+  wait first. Each tile shows the time in its current state on a shared one-hour scale, the
+  latest message and selectable PRs. Navigation visits an agent then its PRs before the next tile.
+- **Issues**: issues from settings' `triage` searches, loaded when the view first opens and with `R`
   (refresh).
 
-The layout is two panes from 100 columns. Below that it shows one: the list, or with Enter the
-detail (Esc returns). Surfaces use four dark tones (canvas, panel, elevated modal over a dimmed
-backdrop scrim, and full-width selection highlight with a fixed two-column left gutter so moving
-selection never shifts row text). The footer follows the selection—showing only keys that apply to
-the selected item—adapts to terminal width, and keeps `? help` pinned right.
+At 100 columns the map and tiles have a detail area below them. Issues shows the description
+beside the list. Below 100 columns, Space opens detail and Esc returns. Space also expands
+detail on wide screens. Enter on a change opens detail on narrow screens or decisions on wide
+ones. Below 72 columns or 18 rows, compact lists replace the map and tiles. The footer follows
+the selection and keeps `? help` pinned right.
 
 At startup `rexo` probes Kitty graphics protocol support (`a=q`) with a short timeout. When the
 terminal answers `OK` (Rex / libghostty does), `src/graphics.rs` uploads small procedural RGBA
 images using `U=1` virtual placements and places them via Unicode placeholders (`U+10EEEE`) for
-the header mark, agent avatars, and the mission findings breakdown bar. Set `REXO_NO_GRAPHICS=1`
-to disable graphics and use the plain-Unicode fallbacks (also used automatically in non-Kitty
-terminals and headless frame captures).
+the header, agents, tracks, timeline and findings bar. `REXO_NO_GRAPHICS=1` or no response
+selects Unicode instead. `scripts/shots.sh` uses the same RGBA buffers in headless captures.
+`narrow.png` always shows the 100×30 Unicode map, `compact.png` the 72-column version.
 
-## Missions
+## Changes
 
-A mission has: title, source (issue link or ticket key), repo, clone, worktree, branch, base,
-brief, the Rex session its window is in, implementer and reviewer (`profile:model` and their
-block), PR, round, the head last reviewed, verdicts by thread id, who it's waiting on, a log.
+A change has: title, source (issue link or ticket key), repo, clone, worktree, branch, base,
+brief, the Rex session its window is in, builder and reviewer (`profile:model` and their
+block), PR, pass, the head last reviewed, decisions by thread id, who it's waiting on, a log.
 
 **Stage**, from `mission::status`, first match wins:
 
-1. Closed out: **Closed** (shown in the UI as **Merged** when the PR merged, else **Closed out**).
-2. Not dispatched: **Draft**, needs "Dispatch it".
-3. No PR: **Building**. It needs you when the implementer asks, or when its pane is gone.
-4. PR merged: **Merged** ("Close it out"). PR closed: **Closed** ("close it out").
-5. The implementer asks: **Fixing**. The reviewer asks: **Review**.
-6. The reviewer works, or mission control prompted it and it hasn't worked and stopped since:
+1. Finished: **Closed** (shown in the UI as **Merged** when the PR merged, else **Finished**).
+2. Not started: **Draft**, needs "Start the build".
+3. No PR: **Building**. It needs you when the builder asks, or when its pane is gone.
+4. PR merged: **Merged**. PR closed: **Closed**. Both show "Finish the change".
+5. The builder asks: **Fixing**. The reviewer asks: **Review**.
+6. The reviewer works, or Weft prompted it and it hasn't worked and stopped since:
    **Review**.
-7. The implementer works, or was prompted and hasn't finished: **Building** before the first
+7. The builder works, or was prompted and hasn't finished: **Building** before the first
    review, **Fixing** after.
-8. Open threads without a verdict: **Verdicts** ("N findings need a verdict").
-9. Verdicts not sent: **Verdicts** ("Send the round").
-10. Threads still open after their round: **Fixing**.
+8. Open threads without a decision: **Decide** ("N findings need a decision").
+9. Decisions not sent: **Decide** ("Send feedback").
+10. Threads still open after their pass: **Fixing**.
 11. CI failed: **Fixing** ("CI failed").
-12. The PR head isn't the one last reviewed. Past `maxRounds`, it needs you ("N rounds done:
-    review again?"). With `autoReview` on, mission control starts the next round itself. Otherwise
+12. The PR head isn't the one last reviewed. Past `maxRounds`, it needs you ("N passes done:
+    review again?"). With `autoReview` on, Weft starts the next pass itself. Otherwise
     it needs you ("Start the review").
 13. CI still running: **Review**.
 14. Otherwise **Ready** ("Ready to merge").
@@ -93,36 +94,40 @@ has been seen `working` and then `idle`, `done` or `error`. Then its PR threads 
 before the stage moves on. Codex sits idle for up to a minute before it starts, so idle alone means
 nothing.
 
-**New mission**: title and repo (`owner/name`) are needed. The reviewer is picked automatically
-from another model family than the implementer (marked `auto · other family` in the form until
-changed manually). The branch is `<issue number>-<slug>`, `<ticket key>-<slug>`, or `<slug>`. The
+**New change**: `n` starts with the last repo. Enter in Issues copies the title, repo, source
+and issue body, then focuses the builder. The full-screen draft requires title and repo
+(`owner/name`). Tab moves through fields, Ctrl+U clears a text field and ←/→ cycles agents.
+The reviewer follows the builder until manually changed. Weft prefers another model family
+and flags matching or unknown families. An empty branch previews `mission::branch_for` as the
+title or source changes: `<issue number>-<slug>`, `<ticket key>-<slug>`, or `<slug>`. The
 worktree is `<worktrees>/<repo name>/<branch>`. The clone is from `repos`, else `<code dir>/<name>`
 whose `origin` is the repo. The base is `origin/HEAD`, else `main`. The brief has Why (the issue
 body), Work, Done when and the rules (`briefs/_rules.md`, written with defaults the first time).
-Then it opens in the editor, and dispatching it is confirmed.
+Ctrl+S or Enter on Source writes the draft and opens the editor. Confirm to start or cancel to
+keep the draft. The confirmation reflects `autoReview` and `maxRounds`.
 
-**Dispatch**: refuses an existing worktree path; `git fetch origin <base>`, `git worktree add -b
+**Start**: refuses an existing worktree path; `git fetch origin <base>`, `git worktree add -b
 <branch> <path> origin/<base>`, then `rex run` in a new window of the session, labelled with the
-mission id: the implementer with `Read and follow <brief>`.
+change id: the builder with `Read and follow <brief>`.
 
-**The PR**: the implementer's `READY <url>` (read when its status changes), else GitHub's newest PR
+**The PR**: the builder's `READY <url>` (read when its status changes), else GitHub's newest PR
 on the branch.
 
 **Review**: the reviewer's brief (`-review.md`) says leave the code alone, post one review with
 inline comments per actionable finding, severity first, no signature, end with `REVIEWED <url>`.
-The first round starts the reviewer in a split below the implementer (a new window when that pane
-is gone). Later rounds prompt the same reviewer to review the changes since the last reviewed
-commit. Each round records the head it reviews. If starting fails, the round is undone.
+The first pass starts the reviewer in a split below the builder (a new window when that pane
+is gone). Later passes prompt the same reviewer to review the changes since the last reviewed
+commit. Each pass records the head it reviews. If starting fails, the pass is undone.
 
-**Verdicts**: findings are the PR's unresolved review threads, whoever wrote them. Each gets **fix**
+**Decide**: findings are the PR's unresolved review threads, whoever wrote them. Each gets **fix**
 (`y`, optional note; serialized as `keep` in `missions.json`) or **drop** (`n`, with a reason).
-Sending a round needs a verdict on every open finding; it sends the ones not sent yet, as one
+Sending feedback needs a decision on every open finding; it sends the ones not sent yet, as one
 message (`rounds::round_message`). Fix these, and for the dropped ones, reply with the reason and
 resolve. Then rerun checks, push, reply on fixed threads with the commit, resolve, and end with
-READY. It refuses while the implementer asks something. A round sent before any review mission
-control started counts as round 1.
+READY. It refuses while the builder asks something. Feedback sent before Weft starts a
+review counts as pass 1.
 
-**Close out** (confirmed): closes both panes, then `git worktree remove` (never forced, so a dirty
+**Finish** (confirmed): closes both panes, then `git worktree remove` (never forced, so a dirty
 worktree stays and says so). Then `git branch -D` when the PR merged, else `-d`, which keeps
 unmerged work.
 
@@ -142,15 +147,15 @@ Kept from the Herdr board:
 - An agent is a block with a status record naming an app other than `rex-orchestrator`, or a
   known agent in the foreground. Records left by a program that exited don't count. The record
   that matters most is one that asks, then one that failed, then one that works.
-- Mission control's own pane is never an agent and never gets text.
+- Weft's own pane is never an agent and never gets text.
 
 **Messages** (`rounds.rs`), all at most 16,000 characters:
 - **CI failure**: each failed check with its link and the failing step of up to three job logs,
   without timestamps or escape sequences.
 - **Review threads**: each unresolved thread with its place, comments and link.
 
-Before sending, mission control shows the message and who gets it. It goes first to the mission's
-implementer, else to the PR's own agent while it runs, else to "Nobody yet", which can't be sent
+Before sending, Weft shows the message and who gets it. It goes first to the change's
+builder, else to the PR's own agent while it runs, else to "Nobody yet", which can't be sent
 to. The session's other agents follow. `e` edits the message in the editor first.
 
 **Answer** reads the last numbered choices on the agent's screen (exactly one selected, numbers in
@@ -163,7 +168,7 @@ choice isn't picked.
   and block-closed events apply directly to the cached world in place (capturing only that terminal
   when its status signature changes and it isn't working). Structural events (sessions, windows,
   labels, new blocks, folder changes) schedule a full world read 40 ms later, plus every 20 s as a
-  fallback. Client connects (mission control's own calls make them) are ignored.
+  fallback. Client connects (Weft's own calls make them) are ignored.
 - **The worker**: one persistent `rex do -e` Lua process keeps a Rex connection and session
   attachments alive, serving world snapshots, single and batched terminal reads, API calls, and
   focus over JSON lines (restarted automatically if it exits).
@@ -179,12 +184,12 @@ choice isn't picked.
   `session.focus_block`, plus `client.perform session.select` for each app client. Panes are
   `rex run` (new window) and `rex split`, with `--interactive` so agents find their login PATH.
 - Every call passes `--autostart=false`.
-- Mission control reports `blocked` ("N need you") or `idle` as app `rex-orchestrator` (OSC 7501),
-  and `clear` when it quits. N counts each thing once, the same as the header badge: missions under
-  Needs you (never drafts), plus blocked agents and Needs-you PRs that belong to no open mission.
-- **Drawing**: event-driven — redraws only on key/resize, changed `View` snapshots, UI messages, a
-  120 ms spinner timer while a working agent is visible on the active tab, a one-shot toast expiry
-  timer, and a 60 s timer when relative wait times are visible.
+- Weft reports `blocked` ("N need you") or `idle` as app `rex-orchestrator` (OSC 7501),
+  and `clear` when it quits. N counts each thing once, the same as the header badge: changes under
+  Needs you (never drafts), plus blocked agents and Needs-you PRs that belong to no open change.
+- **Drawing**: keys, resizes, changed snapshots and UI messages trigger redraws. A selection or
+  status change briefly lights the selection, every 40 ms for 240 ms. Working agents use a
+  120 ms spinner timer, toasts expire once and relative times update every minute.
 
 ## GitHub
 
@@ -193,10 +198,10 @@ choice isn't picked.
   account's token is resolved lazily in the background (without blocking startup) and passed to gh
   alone, as `GH_TOKEN`.
 - One GraphQL request (40 aliases per batch, batches run concurrently) covers every followed PR,
-  every agent's branch, and every mission branch without a PR yet. Triage queries and CI job log
+  every agent's branch, and every change branch without a PR yet. Issue queries and CI job log
   fetches also run concurrently. Polling runs every 30 s while CI runs, an agent works or a
-  mission is open, every 5 min otherwise, and never with nothing to follow.
-- A mission's threads are read when it has none yet, when its PR's head or open thread count
+  change is open, every 5 min otherwise, and never with nothing to follow.
+- A change's threads are read when it has none yet, when its PR's head or open thread count
   changes, and when a prompted agent finishes. A failed read keeps what was known (so it never
   looks like a clean review) and backs off for 30 s (cleared on manual refresh).
 - Merged and closed PRs are stored and never asked about again.
@@ -217,12 +222,12 @@ GitHub):
 - The Agents view across three sessions.
 - Answer on a numbered question.
 - Send CI failure with a real job log.
-- New mission, the brief, dispatch (worktree and window), the PR found from READY, findings from
-  real review threads, a verdict and the round sent, a review started by hand and by auto-review,
-  Ready, and close out (panes, worktree, branch).
+- New change, the brief, start (worktree and window), the PR found from READY, findings from
+  real review threads, a decision and the pass sent, a review started by hand and by auto-review,
+  Ready, and finish (panes, worktree, branch).
 
 ## Not yet tried live
 
-A real implementer and reviewer (Claude Code, Codex) opening and reviewing a PR end to end, the
-⌘⇧O action after `rex config reload`, editing a message before sending (`e`), Triage with your own
+A real builder and reviewer (Claude Code, Codex) opening and reviewing a PR end to end, the
+⌘⇧O action after `rex config reload`, editing a message before sending (`e`), Issues with your own
 searches, and how the status record looks in the Activity sidebar.

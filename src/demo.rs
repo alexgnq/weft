@@ -1,4 +1,4 @@
-//! `rexo --demo`: mission control with made-up missions, agents and issues, touching neither Rex nor
+//! `rexo --demo`: Weft with made-up changes, agents and issues, touching neither Rex nor
 //! GitHub. `rexo --demo-html <dir>` writes the main screens as HTML, for screenshots.
 
 use crate::app::App;
@@ -73,7 +73,7 @@ fn mission(id: &str, title: &str, repo: &str, n: Option<u64>, round: u32) -> Mis
         reviewer: Role { agent: "codex:gpt-6.2-sol".into(), block: (round > 0).then(|| format!("{id}-review")) },
         pr: n.map(|n| format!("https://github.com/{repo}/pull/{n}")),
         created_at: now_ms() - 90 * MIN,
-        log: vec![Note { at: now_ms() - 80 * MIN, text: "Dispatched to claude:opus".into() }],
+        log: vec![Note { at: now_ms() - 80 * MIN, text: "Started with claude:opus".into() }],
         ..Default::default()
     }
 }
@@ -89,7 +89,7 @@ pub fn view() -> View {
     retry.verdicts.insert("t3".into(), Judged { verdict: Verdict::Drop, note: "the name matches the public API".into(), sent: None });
     retry.log.extend([
         Note { at: now_ms() - 52 * MIN, text: "PR opened: https://github.com/acme/billing-api/pull/467".into() },
-        Note { at: now_ms() - 50 * MIN, text: "Review round 1 started".into() },
+        Note { at: now_ms() - 50 * MIN, text: "Review pass 1 started".into() },
         Note { at: now_ms() - 31 * MIN, text: "The reviewer finished".into() },
     ]);
     let retry_threads = vec![
@@ -209,11 +209,12 @@ fn hex(c: Color, default: &str) -> String {
     }
 }
 
-const BG: &str = "#0f1117";
-const FG: &str = "#e8ecf8";
-
 /// A frame as HTML: one <pre>, a <span> per run of cells that look alike.
-pub fn html(buf: &Buffer) -> String {
+fn html(buf: &Buffer, graphics: Option<&crate::graphics::Graphics>) -> String {
+    let bg = hex(crate::ui::BG_BASE, "black");
+    let fg = hex(crate::ui::TEXT, "white");
+    let images = graphics.and_then(crate::graphics::Graphics::images);
+    let mut overlays = String::new();
     let a = buf.area;
     let mut out = String::new();
     for y in a.y..a.y + a.height {
@@ -238,13 +239,23 @@ pub fn html(buf: &Buffer) -> String {
             if c.symbol().is_empty() {
                 continue;
             }
-            let key = (hex(c.fg, FG), hex(c.bg, BG), c.modifier.contains(Modifier::BOLD));
+            let key = (hex(c.fg, &fg), hex(c.bg, &bg), c.modifier.contains(Modifier::BOLD));
             if cur.as_ref() != Some(&key) {
                 flush(&mut out, &mut run, &cur);
                 cur = Some(key);
             }
             let sym = c.symbol();
-            if sym.is_ascii() {
+            if let Some(pos) = crate::graphics::Graphics::image_cell(sym) {
+                run.push(' ');
+                if pos == (0, 0) && let Color::Rgb(0, 0, id) = c.fg
+                    && let Some(image) = images.and_then(|m| m.get(&u32::from(id)))
+                {
+                    overlays.push_str(&format!(
+                        "<canvas width={} height={} style=\"position:absolute;left:{x}ch;top:{}px;width:{}ch;height:{}px\" data-px=\"{}\"></canvas>",
+                        image.width, image.height, y * 17, image.cols, image.rows * 17, image.pixels
+                    ));
+                }
+            } else if sym.is_ascii() {
                 run.push_str(sym);
             } else {
                 let esc = sym.replace('&', "&amp;").replace('<', "&lt;");
@@ -255,10 +266,13 @@ pub fn html(buf: &Buffer) -> String {
         out.push('\n');
     }
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>html,body{{margin:0;background:{BG}}}\
-         pre{{margin:0;padding:14px 16px;font:14px/17px 'SF Mono',Menlo,monospace;color:{FG};background:{BG}}}\
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>html,body{{margin:0;background:{bg}}}\
+         pre{{position:relative;margin:14px 16px;font:14px/17px 'SF Mono',Menlo,monospace;color:{fg};background:{bg}}}\
+         span{{display:inline-block;height:17px;vertical-align:top}}\
          i{{font-style:normal;display:inline-block;width:1ch;text-align:center;overflow:visible}}</style></head>\
-         <body><pre>{out}</pre></body></html>"
+         <body><pre>{out}{overlays}</pre><script>for(const c of document.querySelectorAll('canvas')){{\
+         const px=Uint8ClampedArray.from(atob(c.dataset.px),s=>s.charCodeAt(0));\
+         c.getContext('2d').putImageData(new ImageData(px,c.width,c.height),0,0)}}</script></body></html>"
     )
 }
 
@@ -270,7 +284,7 @@ pub fn frame(app: &mut App, w: u16, h: u16, keys: &[crossterm::event::KeyCode]) 
     }
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
     t.draw(|f| crate::ui::draw(f, app)).unwrap();
-    html(t.backend().buffer())
+    html(t.backend().buffer(), app.graphics.as_ref())
 }
 
 /// The screens README and reviews show.
@@ -281,6 +295,9 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(tx);
         app.view = view();
+        if std::env::var_os("REXO_NO_GRAPHICS").is_none() {
+            app.graphics = Some(crate::graphics::Graphics::for_demo());
+        }
         app
     };
     let shots: Vec<(&str, u16, u16, Vec<crossterm::event::KeyCode>)> = vec![
@@ -290,7 +307,13 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         ("question", 150, 40, vec![]),
         ("triage", 150, 40, vec![Char('3')]),
         ("new-mission", 150, 40, vec![Char('3'), Enter]),
-        ("narrow", 72, 34, vec![]),
+        ("narrow", 100, 30, vec![]),
+        ("weft-narrow", 100, 30, vec![]),
+        ("compact", 72, 34, vec![]),
+        ("agents-narrow", 100, 30, vec![Char('2')]),
+        ("start-narrow", 100, 30, vec![Char('3'), Enter]),
+        ("blank", 100, 30, vec![Char('n')]),
+        ("detail", 150, 40, vec![Char(' ')]),
         ("help", 150, 40, vec![Char('?')]),
         ("input", 150, 40, vec![Char('f'), Char('n')]),
         ("preview", 150, 40, vec![]),
@@ -299,6 +322,9 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for (name, w, h, keys) in shots {
         let mut app = fresh();
+        if name == "narrow" || name == "compact" {
+            app.graphics = None;
+        }
         if name == "question" {
             app.on_key(crossterm::event::KeyEvent::from(Char('2')));
             app.on_msg(crate::engine::UiMsg::Question {

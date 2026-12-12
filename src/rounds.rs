@@ -1,4 +1,4 @@
-//! What mission control sends an agent: a CI failure, a PR's unresolved review threads, a review
+//! What Weft sends an agent: a CI failure, a PR's unresolved review threads, a review
 //! round with verdicts, or an answer to a question on its screen. Pure, so it is tested without Rex.
 
 use regex::Regex;
@@ -221,12 +221,12 @@ pub enum Verdict {
     Drop,
 }
 
-/// A review round for the implementer: the findings to fix, and the ones dropped with the reason to
+/// A review pass for the implementer: the findings to fix, and the ones dropped with the reason to
 /// reply with. `findings`: (thread, verdict, reason).
 pub fn round_message(url: &str, round: u32, findings: &[(&Thread, Verdict, &str)]) -> String {
     let keep: Vec<_> = findings.iter().filter(|f| f.1 == Verdict::Keep).collect();
     let drop: Vec<_> = findings.iter().filter(|f| f.1 == Verdict::Drop).collect();
-    let mut parts = vec![format!("Review round {round} on {url}.")];
+    let mut parts = vec![format!("Review pass {round} on {url}.")];
     if !keep.is_empty() {
         let mut s = vec![format!("Fix {}:", if keep.len() == 1 { "this finding" } else { "these findings" })];
         for (i, (t, _, note)) in keep.iter().enumerate() {
@@ -406,7 +406,7 @@ mod tests {
         let a = thread("src/a.rs", Some(3), false, "Off by one");
         let b = thread("src/b.rs", None, false, "Rename this");
         let m = round_message("U", 2, &[(&a, Verdict::Keep, ""), (&b, Verdict::Drop, "the name matches the API")]);
-        assert!(m.starts_with("Review round 2 on U."));
+        assert!(m.starts_with("Review pass 2 on U."));
         assert!(m.contains("Fix this finding:\n1. src/a.rs:3\n   @octo-reviewer: Off by one"));
         assert!(m.contains("1. src/b.rs\n   L_src/b.rs\n   Reason: the name matches the API"));
         assert!(m.ends_with("READY U."));

@@ -49,7 +49,7 @@ pub struct Field {
 pub struct Form {
     pub fields: Vec<Field>,
     pub at: usize,
-    pub body: String,
+    pub issue: Option<crate::github::Issue>,
     pub reviewer_touched: bool,
 }
 
@@ -99,7 +99,7 @@ pub struct App {
     pub tab: Tab,
     pub view: View,
     pub sel: [usize; 3],
-    /// Narrow layout: the selected mission fills the screen.
+    /// Expand the selected item to fill the screen.
     pub detail: bool,
     /// Giving verdicts: the selected finding.
     pub verdicts: Option<usize>,
@@ -107,6 +107,7 @@ pub struct App {
     pub toast: Option<(String, bool, Instant)>,
     pub outside: Option<Outside>,
     pub started: Instant,
+    pub motion: Option<Instant>,
     pub quit: bool,
     pub wide: bool,
     pub graphics: Option<crate::graphics::Graphics>,
@@ -126,6 +127,7 @@ impl App {
             toast: None,
             outside: None,
             started: Instant::now(),
+            motion: None,
             quit: false,
             wide: true,
             graphics: None,
@@ -144,7 +146,15 @@ impl App {
 
     // ---- rows ----
 
-    /// Missions in three sections: what needs you, what's in flight, what's done.
+    pub fn update(&mut self, view: View) {
+        if self.view.missions.iter().zip(&view.missions).any(|(old, new)| old.status != new.status)
+            || self.view.needs != view.needs
+        {
+            self.motion = Some(Instant::now());
+        }
+        self.view = view;
+    }
+
     pub fn mission_rows(&self) -> Vec<Row> {
         let ms = &self.view.missions;
         let done = |m: &MissionView| m.m.closed_out;
@@ -158,11 +168,11 @@ impl App {
             }
         };
         section("Needs you", &|m| m.needs_you(), &mut rows);
-        section("In flight", &|m| !done(m) && !draft(m) && !m.needs_you(), &mut rows);
+        section("In progress", &|m| !done(m) && !draft(m) && !m.needs_you(), &mut rows);
         section("Drafts", &|m| draft(m), &mut rows);
-        section("Done", &|m| done(m), &mut rows);
+        section("Finished", &|m| done(m), &mut rows);
         if rows.is_empty() {
-            rows.push(Row::Note("No missions yet. Press n to start one, or pick an issue in Triage.".into()));
+            rows.push(Row::Note("No changes yet. Press n to write a brief or 3 to pick an issue.".into()));
         }
         rows
     }
@@ -191,7 +201,7 @@ impl App {
 
     pub fn triage_rows(&self) -> Vec<Row> {
         if self.view.issues.is_empty() {
-            let s = if self.view.issues_state.is_empty() { "Nothing to triage".into() } else { self.view.issues_state.clone() };
+            let s = if self.view.issues_state.is_empty() { "No matching issues".into() } else { self.view.issues_state.clone() };
             return vec![Row::Note(s)];
         }
         (0..self.view.issues.len()).map(Row::Issue).collect()
@@ -230,7 +240,11 @@ impl App {
         if n == 0 {
             return;
         }
-        self.sel[i] = ((self.sel[i].min(n as usize - 1) as i64 + d).clamp(0, n - 1)) as usize;
+        let next = ((self.sel[i].min(n as usize - 1) as i64 + d).clamp(0, n - 1)) as usize;
+        if self.sel[i] != next {
+            self.sel[i] = next;
+            self.motion = Some(Instant::now());
+        }
     }
 
     pub fn mission(&self) -> Option<&MissionView> {
@@ -292,7 +306,7 @@ impl App {
         let owner = home.and_then(|s| s.groups.iter().find(|g| g.cards.iter().any(|c| c.pr.url == url))).filter(|g| live(g));
         let mut out: Vec<Target> = Vec::new();
         if let Some(b) = mission.and_then(|m| m.m.implementer.block.clone()).filter(|b| self.view.pane(b).is_some()) {
-            out.push((b, mission.unwrap().m.title.clone(), "the mission's implementer".into()));
+            out.push((b, mission.unwrap().m.title.clone(), "builder".into()));
         } else if let Some(g) = owner {
             out.push(to(g, "the PR's agent"));
         } else {
@@ -347,6 +361,7 @@ impl App {
                 self.toast("Refreshing", false);
             }
             KeyCode::Char('n') => self.new_form(None),
+            KeyCode::Char(' ') if self.selected().is_some() => self.detail = !self.detail,
             KeyCode::Esc if self.detail => self.detail = false,
             _ => match self.tab {
                 Tab::Missions => self.mission_key(k),
@@ -382,7 +397,7 @@ impl App {
                 }
             }
             KeyCode::Char('d') if m.status.stage == Stage::Draft => {
-                self.modal = Some(Modal::Confirm { text: dispatch_text(&m), then: Confirm::Dispatch(id) })
+                self.modal = Some(Modal::Confirm { text: dispatch_text(&m, &self.view.settings), then: Confirm::Dispatch(id) })
             }
             KeyCode::Char('e') if m.status.stage == Stage::Draft => self.outside = Some(Outside::Brief { id, path: m.m.brief.clone() }),
             KeyCode::Char('X') if m.status.stage == Stage::Draft => {
@@ -392,7 +407,7 @@ impl App {
             KeyCode::Char('s') => self.send(Cmd::SendRound { id }),
             KeyCode::Char('g') => match alive(&m.m.implementer.block) {
                 Some(b) => self.send(Cmd::Focus { block: b }),
-                None => self.toast("The implementer's pane is gone", true),
+                None => self.toast("The builder's pane is gone", true),
             },
             KeyCode::Char('G') => match alive(&m.m.reviewer.block) {
                 Some(b) => self.send(Cmd::Focus { block: b }),
@@ -418,7 +433,7 @@ impl App {
             },
             KeyCode::Char('x') if m.m.dispatched && !m.m.closed_out => self.modal = Some(Modal::Confirm {
                 text: format!(
-                    "Close out \"{}\"? Its panes close, the worktree {} goes (if it's clean), and the branch goes if the PR merged.",
+                    "Finish \"{}\"?\n\nClose both panes and remove the worktree if clean:\n{}\nDelete the branch if merged.",
                     m.m.title, m.m.worktree
                 ),
                 then: Confirm::CloseOut(id),
@@ -441,6 +456,7 @@ impl App {
         let t = f[i].clone();
         let id = m.m.id.clone();
         match k.code {
+            KeyCode::Char('?') => self.modal = Some(Modal::Help),
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.verdicts = None;
                 if self.wide {
@@ -525,9 +541,9 @@ impl App {
         let implementer = s.implementer.clone();
         let reviewer = s.reviewer_for(&implementer);
         let text = |t: &str| t.to_string();
-        let (title, repo, source, body) = match &issue {
-            Some(i) => (i.title.clone(), i.repo.clone(), i.url.clone(), i.body.clone()),
-            None => (String::new(), self.default_repo(), String::new(), String::new()),
+        let (title, repo, source) = match &issue {
+            Some(i) => (i.title.clone(), i.repo.clone(), i.url.clone()),
+            None => (String::new(), self.default_repo(), String::new()),
         };
         let field = |label, t: String, c: &[String]| Field { label, text: t, choices: c.to_vec() };
         self.modal = Some(Modal::Form(Form {
@@ -535,12 +551,12 @@ impl App {
                 field("Title", title, &[]),
                 field("Repo", repo, &[]),
                 field("Branch", text(""), &[]),
-                field("Implementer", implementer, &choices),
+                field("Builder", implementer, &choices),
                 field("Reviewer", reviewer, &choices),
                 field("Source", source, &[]),
             ],
             at: if issue.is_some() { F_IMPL } else { F_TITLE },
-            body,
+            issue,
             reviewer_touched: false,
         }));
     }
@@ -562,7 +578,7 @@ impl App {
                 },
                 KeyCode::Char('n') | KeyCode::Esc => {
                     if let Confirm::Dispatch(_) = then {
-                        self.toast("Kept as a draft: d dispatches it, e edits the brief", false);
+                        self.toast("Draft saved. Press d to start or e to edit the brief.", false);
                     }
                 }
                 _ => self.modal = Some(Modal::Confirm { text, then }),
@@ -674,7 +690,7 @@ impl App {
     fn submit(&mut self, f: Form) {
         let v = |i: usize| f.fields[i].text.trim().to_string();
         if v(F_TITLE).is_empty() || v(F_REPO).is_empty() {
-            self.toast("A mission needs a title and a repo", true);
+            self.toast("Enter a title and a repo.", true);
             self.modal = Some(Modal::Form(f));
             return;
         }
@@ -683,7 +699,7 @@ impl App {
             repo: v(F_REPO),
             branch: v(F_BRANCH),
             source: Some(v(F_SOURCE)).filter(|s| !s.is_empty()),
-            body: f.body.clone(),
+            body: f.issue.map(|i| i.body).unwrap_or_default(),
             implementer: v(F_IMPL),
             reviewer: v(F_REVIEW),
         }));
@@ -694,13 +710,16 @@ impl App {
     /// After the brief was edited: ask whether to dispatch it.
     pub fn edited_brief(&mut self, id: &str) {
         let Some(m) = self.view.missions.iter().find(|m| m.m.id == id) else { return };
-        self.modal = Some(Modal::Confirm { text: dispatch_text(m), then: Confirm::Dispatch(id.into()) });
+        self.modal = Some(Modal::Confirm { text: dispatch_text(m, &self.view.settings), then: Confirm::Dispatch(id.into()) });
     }
 }
 
-fn dispatch_text(m: &MissionView) -> String {
+fn dispatch_text(m: &MissionView, settings: &crate::settings::Settings) -> String {
+    let review = if settings.auto_review && settings.max_rounds > 0 {
+        format!("automatic for up to {} passes", settings.max_rounds)
+    } else { "on request".into() };
     format!(
-        "Dispatch \"{}\"?\n\nA worktree on {} from origin/{} goes to {}, and {} starts in a new window with the brief. When it opens a PR, {} reviews it.",
+        "Start \"{}\"?\n\nBranch    {} from origin/{}\nWorktree  {}\nBuilder   {} in a new window\nReviewer  {} ({review})",
         m.m.title, m.m.branch, m.m.base, m.m.worktree, m.m.implementer.agent, m.m.reviewer.agent
     )
 }

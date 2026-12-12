@@ -1,5 +1,5 @@
-//! Mission control for coding agents in Rex: dispatch changes to agents, watch them build, review
-//! across model families, give verdicts, and ship. See README.md and RECIPE.md.
+//! Weft for Rex: start changes, follow agents and decide on review findings.
+//! See README.md and RECIPE.md.
 
 mod app;
 mod board;
@@ -61,7 +61,10 @@ fn waited_visible(app: &App) -> bool {
 
 /// Next time the current screen needs a timer-driven redraw, or `None` when completely static.
 fn next_redraw_deadline(app: &App, now: TokioInstant) -> Option<TokioInstant> {
-    if spinner_visible(app) {
+    if app.modal.is_none() && app.motion.is_some_and(|t| t.elapsed() < Duration::from_millis(240)) {
+        return Some(now + Duration::from_millis(40));
+    }
+    if app.modal.is_none() && spinner_visible(app) {
         return Some(now + SPINNER_INTERVAL);
     }
     let mut next: Option<TokioInstant> = None;
@@ -88,12 +91,12 @@ async fn sleep_until_opt(deadline: Option<TokioInstant>) {
     }
 }
 
-const USAGE: &str = "rexo: mission control for coding agents in Rex
+const USAGE: &str = "rexo: Weft for coding agents in Rex
 
 Usage:
-  rexo            open mission control (best in a Rex pane)
+  rexo            open Weft (best in a Rex pane)
   rexo install    add the ⌘⇧O action to Rex (rexo uninstall removes it)
-  rexo --demo     try it with made-up missions and agents (nothing is sent)
+  rexo --demo     try it with made-up changes and agents (nothing is sent)
   rexo --demo-html <dir>  write its main screens as HTML
   rexo --version  print the version
 
@@ -111,7 +114,7 @@ fn b64(s: &str) -> String {
     out
 }
 
-/// Tells Rex what mission control is waiting for (OSC 7501), so its sidebar shows it.
+/// Tells Rex what Weft is waiting for (OSC 7501), so its sidebar shows it.
 fn report(needs: usize) {
     let rec = if needs > 0 {
         format!("state=blocked:app=rex-orchestrator:msg={}", b64(&format!("{needs} need{} you", if needs == 1 { "s" } else { "" })))
@@ -160,7 +163,7 @@ async fn main() -> Result<()> {
             for line in done {
                 println!("{line}");
             }
-            println!("Run `rex config reload` to apply it{}.", if cmd == "install" { "; then ⌘⇧O opens mission control" } else { "" });
+            println!("Run `rex config reload` to apply it{}.", if cmd == "install" { "; then ⌘⇧O opens Weft" } else { "" });
             return Ok(());
         }
         Some(_) => {
@@ -223,7 +226,7 @@ async fn main() -> Result<()> {
                     _ => {}
                 },
                 Ok(()) = view.changed() => {
-                    app.view = view.borrow_and_update().clone();
+                    app.update(view.borrow_and_update().clone());
                     reason = "view";
                     dirty = true;
                 }
@@ -249,7 +252,7 @@ async fn main() -> Result<()> {
             }
             if let Some(o) = app.outside.take() {
                 if view.has_changed().unwrap_or(false) {
-                    app.view = view.borrow_and_update().clone();
+                    app.update(view.borrow_and_update().clone());
                 }
                 if let Some(g) = &mut app.graphics {
                     g.clear();
@@ -362,12 +365,12 @@ fn demo_verb(c: &Cmd) -> &'static str {
         Cmd::Focus { .. } => "go to that pane",
         Cmd::Answer { .. } => "answer",
         Cmd::Say { .. } => "send that",
-        Cmd::Dispatch { .. } => "dispatch it",
-        Cmd::Review { .. } => "start a review round",
-        Cmd::SendRound { .. } => "send the round",
-        Cmd::CloseOut { .. } => "close it out",
+        Cmd::Dispatch { .. } => "start the change",
+        Cmd::Review { .. } => "start a review pass",
+        Cmd::SendRound { .. } => "send feedback",
+        Cmd::CloseOut { .. } => "finish the change",
         Cmd::NewMission(_) => "write the brief",
-        Cmd::Verdict { .. } => "record the verdict",
+        Cmd::Verdict { .. } => "record the decision",
         _ => "do that",
     }
 }
@@ -427,6 +430,11 @@ mod tests {
         let now = TokioInstant::now();
 
         // Empty missions tab: completely static.
+        assert_eq!(next_redraw_deadline(&app, now), None);
+
+        app.motion = Some(std::time::Instant::now());
+        assert_eq!(next_redraw_deadline(&app, now), Some(now + Duration::from_millis(40)));
+        app.motion = Some(std::time::Instant::now() - Duration::from_millis(250));
         assert_eq!(next_redraw_deadline(&app, now), None);
 
         // Active toast schedules a one-shot wakeup ~5s later; expired toast does not.

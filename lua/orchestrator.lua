@@ -1,4 +1,4 @@
--- Opens mission control (the rexo TUI) beside the focused pane, or goes to it when it's open.
+-- Opens Weft (the rexo TUI) beside the focused pane, or goes to it when it's open.
 --
 -- `rexo install` copies this file to ~/.config/rex/orchestrator.lua and adds to init.lua:
 --   require("orchestrator").setup{ bin = "/path/to/rexo" }
@@ -12,7 +12,7 @@
 local M = {}
 
 local SHELL = "com.superlogical.terminal.shell"
-local LABEL = "mission control"
+local LABEL = "Weft"
 local cfg = {}
 
 local function expand(path)
@@ -28,13 +28,14 @@ local function exists(path)
 end
 
 local function open(ctx)
-  if cfg.problem then error("Mission control: " .. cfg.problem, 0) end
+  if cfg.problem then error("Weft: " .. cfg.problem, 0) end
   local list, err = rex.session.list_blocks{}
-  if list == nil then error("Mission control: couldn't list this session's blocks: " .. tostring(err), 0) end
+  if list == nil then error("Weft: couldn't list this session's blocks: " .. tostring(err), 0) end
   for _, b in ipairs(list.blocks or {}) do
-    if b.placement == "placed" and tostring(b.label or ""):lower() == LABEL then
+    local label = tostring(b.label or ""):lower()
+    if b.placement == "placed" and (label == LABEL:lower() or label == "mission control") then
       local _, ferr = rex.session.focus_block{ block_id = b.block_id }
-      if ferr ~= nil then error("Mission control: couldn't go to it: " .. tostring(ferr), 0) end
+      if ferr ~= nil then error("Weft: couldn't go to it: " .. tostring(ferr), 0) end
       return { block_id = b.block_id, focused = true }
     end
   end
@@ -46,7 +47,7 @@ local function open(ctx)
     focus = true,
     layout = rex.layout.block{ flavor = SHELL, label = LABEL, options = { cwd = cfg.root, command = { cfg.bin } } },
   }
-  if split == nil then error("Mission control: couldn't open it: " .. tostring(serr), 0) end
+  if split == nil then error("Weft: couldn't open it: " .. tostring(serr), 0) end
   return { block_id = split.block_ids and split.block_ids[1], opened = true }
 end
 
@@ -60,9 +61,9 @@ function M.setup(opts)
     cfg.problem = "no rexo at " .. cfg.bin .. ": build it with cargo build --release"
   end
   rex.action{
-    name = "mission_control", title = "Mission Control", category = "Agents",
-    description = "Open mission control beside this pane, or go to it when it's open.",
-    keywords = "agents missions dispatch pr review orchestrator board",
+    name = "mission_control", title = "Weft", category = "Agents",
+    description = "Open Weft beside this pane, or go to it when it's open.",
+    keywords = "agents changes issues pr review orchestrator rexo",
     run = function(ctx) return open(ctx or {}) end,
   }
   local key = opts.key

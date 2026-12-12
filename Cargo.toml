@@ -2,7 +2,7 @@
 name = "rexo"
 version = "0.1.0"
 edition = "2024"
-description = "Mission control for coding agents in Rex"
+description = "Weft for coding agents in Rex"
 license = "MIT"
 repository = "https://github.com/alexgnq/rex-orchestrator"
 

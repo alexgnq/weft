@@ -1,7 +1,7 @@
 //! The only module that talks to Rex, through the `rex` CLI (Rex doesn't document its socket
 //! protocol). One long-lived `rex events --all --json` tells when something changed; one `rex do`
 //! script reads every session, block, process, title and status record at once; `rex api call` does
-//! the rest. Every call passes --autostart=false: mission control never starts a Rex server.
+//! the rest. Every call passes --autostart=false: Weft never starts a Rex server.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -399,7 +399,7 @@ pub fn parse_world(raw: &Value) -> World {
     }
 }
 
-/// What a change in Rex means for mission control.
+/// What a change in Rex means for Weft.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     /// Something structural about blocks or sessions changed: read the world again.
@@ -641,7 +641,7 @@ impl Rex {
         self.rpc(json!({ "op": "api", "method": method, "args": args }), 15).await
     }
 
-    /// Everything mission control needs to know about Rex, in one RPC.
+    /// Everything Weft needs to know about Rex, in one RPC.
     pub async fn world(&self) -> Result<World> {
         let raw = self.rpc(json!({ "op": "world" }), 20).await?;
         Ok(parse_world(&raw))

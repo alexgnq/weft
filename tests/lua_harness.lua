@@ -30,15 +30,19 @@ test("opens rexo beside the pane, bound to cmd+shift+o", function(M)
   eq(binds["cmd+shift+o"], "mission_control")
   local r = actions.mission_control.run{ block_id = "block:here" }
   eq(r.opened, true)
-  eq(calls[1], "split mission control /bin/sh")
+  eq(actions.mission_control.title, "Weft")
+  eq(calls[1], "split Weft /bin/sh")
 end)
 
-test("goes to mission control when it's open", function(M)
+test("goes to Weft when it's open, including panes from before the upgrade", function(M)
   M.setup{ bin = "/bin/sh", key = false }
   eq(next(binds), nil)
   blocks = { { block_id = "block:mc", label = "Mission Control", placement = "placed" } }
   eq(actions.mission_control.run{}.focused, true)
   eq(calls[1], "focus block:mc")
+  blocks = { { block_id = "block:weft", label = "Weft", placement = "placed" } }
+  eq(actions.mission_control.run{}.focused, true)
+  eq(calls[2], "focus block:weft")
 end)
 
 test("says what's missing instead of opening a broken pane", function(M)

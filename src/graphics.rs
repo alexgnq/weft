@@ -1,8 +1,6 @@
 //! Kitty graphics protocol support (`U=1` Unicode placeholders).
 //!
-//! Used where crisp pixels beat terminal cells: the header emblem, agent provider marks, and the
-//! findings breakdown bar. Every placement has a plain-Unicode fallback in `ui.rs` for terminals
-//! without Kitty graphics and for `TestBackend` / `scripts/shots.sh`.
+//! The change map, emblem, agent marks and findings bar all have Unicode fallbacks.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -42,7 +40,7 @@ pub enum AgentKind {
 
 impl AgentKind {
     pub fn from_name(app: Option<&str>) -> Self {
-        let s = app.unwrap_or("").to_ascii_lowercase();
+        let s = app.unwrap_or("").split(':').next().unwrap_or_default().to_ascii_lowercase();
         if s.contains("claude") {
             AgentKind::Claude
         } else if s.contains("codex") || s.contains("openai") || s.contains("gpt") {
@@ -69,7 +67,38 @@ pub struct Graphics {
     uploaded: HashSet<u32>,
     pending: Vec<String>,
     dynamic_cache: HashMap<String, u32>,
+    visible: HashSet<u32>,
     next_dynamic: u32,
+    capture: Option<HashMap<u32, Image>>,
+}
+
+pub struct Image {
+    pub cols: u16,
+    pub rows: u16,
+    pub width: u16,
+    pub height: u16,
+    pub pixels: String,
+}
+
+/// A change's topology, independent of terminal size. The two strands share the
+/// build node but checks and the review loop can finish in either order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Weave {
+    pub started: bool,
+    pub pr: bool,
+    pub passes: u32,
+    pub decisions: [usize; 3],
+    pub ci: Check,
+    pub ready: bool,
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    Unknown,
+    Running,
+    Passed,
+    Failed,
 }
 
 impl Graphics {
@@ -93,11 +122,25 @@ impl Graphics {
     }
 
     pub fn with_cell_px(cell_px: (u16, u16)) -> Self {
+        Self::new(cell_px, None)
+    }
+
+    pub fn for_demo() -> Self {
+        Self::new((16, 32), Some(HashMap::new()))
+    }
+
+    pub fn images(&self) -> Option<&HashMap<u32, Image>> {
+        self.capture.as_ref()
+    }
+
+    fn new(cell_px: (u16, u16), capture: Option<HashMap<u32, Image>>) -> Self {
         let mut g = Graphics {
+            capture,
             cell_px,
             uploaded: HashSet::new(),
             pending: Vec::new(),
             dynamic_cache: HashMap::new(),
+            visible: HashSet::new(),
             next_dynamic: 0,
         };
         g.ensure_static();
@@ -129,25 +172,84 @@ impl Graphics {
             return None;
         }
         let key = format!("f:{cols}:{keep}:{drop}:{pending}");
+        Some(self.cached(key, cols, 1, |w, h| render_findings_bar(w, h, keep, drop, pending)))
+    }
+
+    pub fn weave(&mut self, cols: u16, rows: u16, data: Weave) -> u32 {
+        self.cached(format!("w:{cols}:{rows}:{data:?}"), cols, rows, |w, h| render_weave(w, h, data))
+    }
+
+    /// A right-anchored state interval, or a full interval with activity marks.
+    pub fn ribbon(&mut self, cols: u16, start: u16, marks: &[u16], color: Color) -> u32 {
+        self.cached(format!("t:{cols}:{start}:{marks:?}:{color}"), cols, 1, |w, h| {
+            let Color::Rgb(r, g, b) = color else { unreachable!() };
+            let ink = [r, g, b].map(|c| c as f32 / 255.);
+            let step = w as f32 / cols as f32;
+            let mut ticks = vec![false; cols as usize];
+            for &mark in marks {
+                ticks[mark as usize] = true;
+            }
+            supersample(w, h, |x, y| {
+                let col = (x / step) as u16;
+                let d = (y - h as f32 * 0.5).abs();
+                let active = col >= start;
+                let dot = ticks[col as usize];
+                let radius = if dot { 0.33 } else if active { 0.12 } else { 0.045 };
+                let c = if active { mix_rgb(TRACK, ink, 0.4 + 0.6 * x / w as f32) } else { TRACK };
+                let dx = (x % step) - step * 0.5;
+                let distance = if dot && d > h as f32 * 0.12 { dx.hypot(d) } else { d };
+                [c[0], c[1], c[2], (radius * h as f32 - distance + 0.5).clamp(0., 1.)]
+            })
+        })
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.visible.clear();
+    }
+
+    fn cached(&mut self, key: String, cols: u16, rows: u16, render: impl FnOnce(u16, u16) -> Vec<u8>) -> u32 {
         if let Some(&id) = self.dynamic_cache.get(&key) {
-            return Some(id);
+            self.visible.insert(id);
+            return id;
         }
-        let id = DYNAMIC_BASE + (self.next_dynamic % DYNAMIC_SLOTS);
-        self.next_dynamic = self.next_dynamic.wrapping_add(1);
+        // Replacing a Kitty image changes every placement, including earlier rows in this frame.
+        let slots = DYNAMIC_SLOTS.max(self.visible.len() as u32 + 1);
+        let id = loop {
+            let candidate = DYNAMIC_BASE + self.next_dynamic % slots;
+            self.next_dynamic = self.next_dynamic.wrapping_add(1);
+            if self.visible.insert(candidate) {
+                break candidate;
+            }
+        };
         self.dynamic_cache.retain(|_, v| *v != id);
         self.dynamic_cache.insert(key, id);
 
         let (cw, ch) = self.cell_px;
-        let w = (cw * cols).clamp(32, 640);
-        let h = ch.clamp(14, 64);
-        let px = render_findings_bar(w, h, keep, drop, pending);
-        self.queue_upload(id, cols, 1, w, h, &px);
-        Some(id)
+        let w = cw.min(16) * cols;
+        let h = ch.min(32) * rows;
+        self.queue_upload(id, cols, rows, w, h, &render(w, h));
+        id
     }
 
     fn queue_upload(&mut self, id: u32, cols: u16, rows: u16, w: u16, h: u16, rgba: &[u8]) {
-        self.pending.push(encode_kitty_virtual(id, cols, rows, w, h, rgba));
+        if let Some(images) = &mut self.capture {
+            images.insert(id, Image { cols, rows, width: w, height: h, pixels: base64_encode(rgba) });
+        } else {
+            self.pending.push(encode_kitty_virtual(id, cols, rows, w, h, rgba));
+        }
         self.uploaded.insert(id);
+    }
+
+    pub fn image_cell(symbol: &str) -> Option<(usize, usize)> {
+        let mut chars = symbol.chars();
+        if chars.next()? != PLACEHOLDER {
+            return None;
+        }
+        let mut coord = || {
+            let mark = chars.next()?;
+            DIACRITICS.iter().position(|&c| c == mark)
+        };
+        Some((coord()?, coord()?))
     }
 
     /// Sends queued image uploads to stdout before the next Ratatui draw.
@@ -366,43 +468,104 @@ where
     out
 }
 
-/// Header emblem: orbital diamond mark in a cobalt-to-cyan gradient.
+/// Two threads crossing in the header.
 pub fn render_logo(w: u16, h: u16) -> Vec<u8> {
-    let cx = w as f32 * 0.5;
-    let cy = h as f32 * 0.5;
-    let r = (w.min(h) as f32) * 0.44;
-    let cobalt = [122.0 / 255.0, 162.0 / 255.0, 247.0 / 255.0];
-    let cyan = [108.0 / 255.0, 200.0 / 255.0, 218.0 / 255.0];
-    let bright = [232.0 / 255.0, 236.0 / 255.0, 248.0 / 255.0];
-    let bg_tint = [30.0 / 255.0, 42.0 / 255.0, 70.0 / 255.0];
-
     supersample(w, h, |x, y| {
-        let dx = (x - cx) / r;
-        let dy = (y - cy) / r;
-        let diamond = dx.abs() + dy.abs();
-        let rad = (dx * dx + dy * dy).sqrt();
-        let grad = ((dx - dy) * 0.35 + 0.5).clamp(0.0, 1.0);
-        let col = mix_rgb(cobalt, cyan, grad);
-
-        let mut c = [0.0; 4];
-        // Soft filled diamond base
-        let fill = 1.0 - smoothstep(0.92, 1.04, diamond);
-        if fill > 0.0 {
-            c = blend_over(c, [bg_tint[0], bg_tint[1], bg_tint[2], fill * 0.92]);
-        }
-        // Crisp outer diamond rim
-        let rim = 1.0 - smoothstep(0.09, 0.19, (diamond - 0.88).abs());
-        if rim > 0.0 {
-            c = blend_over(c, [col[0], col[1], col[2], rim]);
-        }
-        // Luminous center core
-        let core = 1.0 - smoothstep(0.24, 0.36, rad);
-        if core > 0.0 {
-            let core_col = mix_rgb(col, bright, 0.45);
-            c = blend_over(c, [core_col[0], core_col[1], core_col[2], core]);
-        }
-        c
+        let t = x / w as f32;
+        let wave = (t * std::f32::consts::TAU).sin() * 0.23;
+        let d = y / h as f32 - 0.5;
+        let color = mix_rgb(MINT, IRIS, t);
+        let a = 1.0 - smoothstep(0.055, 0.13, (d.abs() - wave.abs()).abs());
+        [color[0], color[1], color[2], a]
     })
+}
+
+const MINT: [f32; 3] = [0.39, 0.91, 0.79];
+const IRIS: [f32; 3] = [0.72, 0.65, 1.0];
+const PEACH: [f32; 3] = [1.0, 0.75, 0.47];
+const CORAL: [f32; 3] = [1.0, 0.47, 0.49];
+const TRACK: [f32; 3] = [0.25, 0.35, 0.41];
+
+/// Stage axis, not elapsed time. The review strand folds back once per pass.
+/// Sample curves once per column; a soft one-pixel edge avoids supersampling the map.
+fn render_weave(w: u16, h: u16, data: Weave) -> Vec<u8> {
+    let mut pixels = vec![0; w as usize * h as usize * 4];
+    let width = w as f32;
+    let mid = h as f32 * 0.5;
+    let unit = (mid * 0.08).clamp(1.0, 2.6);
+    let ci = match data.ci {
+        Check::Passed => MINT,
+        Check::Failed => CORAL,
+        Check::Running => PEACH,
+        Check::Unknown => TRACK,
+    };
+    let end = if data.ready { MINT } else { TRACK };
+    let build = if data.started { MINT } else { TRACK };
+    let review = if data.passes > 0 { IRIS } else { TRACK };
+    let mut nodes = vec![
+        (0.06, mid, MINT, true),
+        (0.24, mid, build, data.started),
+        (0.78, mid * 1.46, ci, data.ci != Check::Unknown),
+        (0.94, mid, end, data.ready),
+    ];
+    let total: usize = data.decisions.iter().sum();
+    let mut beads = Vec::new();
+    for i in 0..total.min(8) {
+        let x = 0.52 + (i as f32 - (total.min(8) - 1) as f32 * 0.5) * 0.032;
+        let idx = i * total / total.min(8);
+        let [fix, drop, _] = data.decisions;
+        beads.push((x, mid * 0.27, if idx < fix { MINT } else if idx < fix + drop { CORAL } else { PEACH }, true));
+    }
+    let main_nodes = nodes.len();
+    nodes.extend(beads);
+    for x in 0..w {
+        let t = (x as f32 + 0.5) / width;
+        if !(0.02..0.98).contains(&t) {
+            continue;
+        }
+        let split = smoothstep(0.24, 0.37, t) * (1.0 - smoothstep(0.81, 0.94, t));
+        let phase = ((t - 0.36) / 0.32).clamp(0., 1.);
+        let wave = (phase * std::f32::consts::PI * data.passes.min(5) as f32).sin();
+        let upper = mid * (1.0 - split * 0.25);
+        let lower = mid * (1.0 + split * 0.46);
+        let thread = if t < 0.24 { build } else if t > 0.81 { end } else if data.pr {
+            mix_rgb(MINT, review, smoothstep(0.24, 0.48, t))
+        } else { TRACK };
+        let lower_color = if t > 0.81 { end } else { ci };
+        for y in 0..h {
+            let py = y as f32 + 0.5;
+            let mut pixel = [0.; 4];
+            let mut paint = |d: f32, radius: f32, c: [f32; 3], alpha: f32| {
+                if d < radius + 0.75 {
+                    let a = alpha * (radius + 0.6 - d).clamp(0., 1.);
+                    pixel = blend_over(pixel, [c[0], c[1], c[2], a]);
+                }
+            };
+            if (0.06..=0.94).contains(&t) {
+                if t > 0.24 {
+                    paint((py - lower).abs(), unit * 0.74, lower_color, 0.85);
+                }
+                let loop_d = (py - upper).abs() - wave.abs() * mid * 0.22;
+                paint(loop_d.abs(), unit * 3.6, thread, 0.075);
+                paint(loop_d.abs(), unit, thread, 1.);
+            }
+            for (i, &(nx, ny, c, filled)) in nodes.iter().enumerate() {
+                let dx = (t - nx) * width;
+                let r = unit * if i < main_nodes { 3.1 } else { 2.0 };
+                if dx.abs() < r * 2.0 {
+                    let d = dx.hypot(py - ny);
+                    paint(d, r * 1.8, c, 0.16);
+                    paint(if filled { d } else { (d - r).abs() }, if filled { r } else { unit }, c, 1.);
+                }
+            }
+            let idx = (y as usize * w as usize + x as usize) * 4;
+            for k in 0..4 {
+                let dim = if data.closed && k == 3 { 0.52 } else { 1. };
+                pixels[idx + k] = (pixel[k] * 255. * dim) as u8;
+            }
+        }
+    }
+    pixels
 }
 
 /// Crisp geometric provider mark for Agent detail.
@@ -494,8 +657,8 @@ pub fn render_findings_bar(w: u16, h: u16, keep: usize, drop: usize, pending: us
     let x_drop_end = pad_x + inner_w * (f_keep + f_drop);
 
     let track = [33.0 / 255.0, 38.0 / 255.0, 52.0 / 255.0];
-    let green_a = [110.0 / 255.0, 194.0 / 255.0, 132.0 / 255.0];
-    let green_b = [142.0 / 255.0, 218.0 / 255.0, 154.0 / 255.0];
+    let green_a = [0.24, 0.75, 0.67];
+    let green_b = MINT;
     let red_a = [218.0 / 255.0, 102.0 / 255.0, 118.0 / 255.0];
     let red_b = [240.0 / 255.0, 128.0 / 255.0, 140.0 / 255.0];
     let amber_a = [224.0 / 255.0, 168.0 / 255.0, 82.0 / 255.0];
@@ -549,6 +712,32 @@ mod tests {
         assert_eq!(buf[(2, 0)].symbol(), "\u{10EEEE}\u{0305}\u{030D}");
         assert_eq!(buf[(1, 0)].fg, Color::Rgb(0, 0, ID_LOGO as u8));
         assert_eq!(buf[(1, 0)].bg, Color::Rgb(28, 32, 45));
+    }
+
+    #[test]
+    fn cached_tracks_follow_ci_and_review_without_overwriting_live_placements() {
+        let mut g = Graphics::with_cell_px((8, 16));
+        let data = Weave {
+            started: true, pr: true, passes: 1, decisions: [1, 0, 1],
+            ci: Check::Running, ready: false, closed: false,
+        };
+        let first = g.weave(26, 2, data);
+        let uploaded = g.pending.len();
+        assert_eq!(g.weave(26, 2, data), first);
+        assert_eq!(g.pending.len(), uploaded);
+        let pixels = render_weave(208, 32, data);
+        assert_eq!(pixels.len(), 208 * 32 * 4);
+        for changed in [Weave { ci: Check::Failed, ..data }, Weave { passes: 2, ..data }, Weave { decisions: [1, 1, 0], ..data }] {
+            assert!(pixels != render_weave(208, 32, changed));
+        }
+        for i in 1..DYNAMIC_SLOTS {
+            g.begin_frame();
+            g.weave(26, 2, Weave { passes: i + 1, ..data });
+        }
+        g.begin_frame();
+        assert_eq!(g.weave(26, 2, data), first);
+        assert_ne!(g.weave(26, 2, Weave { ci: Check::Passed, ..data }), first);
+        assert_eq!(g.weave(26, 2, data), first);
     }
 
     #[test]

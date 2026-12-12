@@ -1,6 +1,6 @@
 # AGENTS.md
 
-The maintainer's guide to this repo: mission control for coding agents in Rex, a Rust TUI
+The maintainer's guide to this repo: Weft for coding agents in Rex, a Rust TUI
 (`rexo`) plus one palette action. [RECIPE.md](RECIPE.md) is the spec: what it shows and every
 rule it follows. Keep it true with each change. [README.md](README.md) is for people installing it.
 
@@ -36,8 +36,8 @@ them.
 - **Read freely:** `rex ls`, `rex block ls`, `rex capture`, read-only `rex do -e`, `rex events`.
 - **Ask before you write** to their sessions: sending text or keys to a block, focusing, opening
   panes, `rex config reload`, or editing `~/.config/rex/init.lua`.
-- **Nothing on GitHub** without asking: tests use public PRs read-only, and a mission's real
-  implementer pushes and opens PRs.
+- **Nothing on GitHub** without asking: tests use public PRs read-only, and a change's real
+  builder pushes and opens PRs.
 - **Clean up afterwards:** close your test sessions, worktrees and branches, and your scratch
   `REXO_DIR`.
 
@@ -47,23 +47,23 @@ them.
 - **Commits:** conventional subjects (`feat:`, `fix:`), no tool or AI attribution.
 - **Few dependencies:** ratatui, crossterm, tokio, serde, regex, chrono. GitHub and Rex are reached
   through `gh` and `rex`, not HTTP libraries.
-- **GitHub:** the token stays with `gh`. Mission control sends text or keys to an agent only after
-  the person picks something, or as a step of a mission they dispatched: the brief, a review
-  round, a round of their verdicts.
+- **GitHub:** the token stays with `gh`. Weft sends text or keys to an agent only after
+  the person picks something, or as a step of a change they started: the brief, a review
+  pass or their feedback on the findings.
 
 ## Decisions
 
 Each was the person's call.
 
-- **Mission control, not a board.** One Rust TUI replaces the Node board and palette actions.
-  Missions are the main view; the PR board lives on as Agents.
-- **The person gives the verdicts.** Every review finding is kept or dropped by them before a round
-  goes out. An agent proposing verdicts may come later, confirmed by them.
-- **Reviews come from another model family** than the implementer by default.
+- **Weft, not a board.** One Rust TUI replaces the Node board and palette actions.
+  Changes are the main view; the PR board lives on as Agents.
+- **The person decides.** They mark every finding fix or drop before sending feedback.
+  An agent proposing decisions may come later, confirmed by them.
+- **Reviews come from another model family** than the builder by default.
 - **One Rex server for now.** `rex.rs` is the seam where more servers (SSH, Tailscale) would go.
 - **A session is a Rex session.** Its PRs are the ones its terminals printed or named, and those on
   its agents' branches, not every PR the person authored.
 - **A PR belongs to the agent that created it:** the terminal where `gh pr create` printed it, else
   the one agent alone in its worktree on the PR's branch, else the first terminal to name it.
 - **No reading agents' transcripts.** Terminal output and short references only.
-- **Merging is the person's.** Ready is as far as mission control goes.
+- **Merging is the person's.** Ready is as far as Weft goes.

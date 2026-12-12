@@ -1,4 +1,4 @@
-//! GitHub through the `gh` CLI: one GraphQL query for every PR and branch mission control follows
+//! GitHub through the `gh` CLI: one GraphQL query for every PR and branch Weft follows
 //! (an alias each), CI failures, review threads and issues to triage. `gh` keeps the token: it never
 //! passes through this program, unless settings name a `githubUser`, whose token goes to `gh` only.
 //! Values travel as variables, never in the query text, so a branch name can't change a query.
@@ -19,7 +19,7 @@ const FIELDS: &str = "number url title state isDraft reviewDecision createdAt me
     repository{nameWithOwner} commits(last:1){nodes{commit{oid statusCheckRollup{state}}}} \
     reviewThreads(first:100){nodes{isResolved}}";
 
-/// What mission control keeps of a PR.
+/// What Weft keeps of a PR.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pr {
     pub url: String,
