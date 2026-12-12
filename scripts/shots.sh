@@ -11,6 +11,7 @@ for f in "$OUT"/*.html; do
   n=$(basename "$f" .html)
   case "$n" in
     compact) S=640,606 ;;
+    new-mission) S=1215,710 ;;
     *narrow|blank) S=880,540 ;;
     *) S=1300,710 ;;
   esac

@@ -52,7 +52,8 @@ Use `REXO_NO_GRAPHICS=1 rexo --demo` to see the Unicode version.
 ## Start a change
 
 1. Press `n`, or Enter on an issue. Check the title, repo and branch. Leave Branch empty to use
-   the suggested name. Tab through the fields, use Ctrl+U to clear text and ←/→ to pick agents.
+   the suggested name. The preview shows where review and CI branch off after the build.
+   Tab through the fields, use Ctrl+U to clear text and ←/→ to pick agents.
    Weft suggests a reviewer from a different model family when possible. Pick one yourself to
    keep that reviewer when you switch builders.
 2. Ctrl+S opens the brief in your editor (`editor` in settings, `$VISUAL` or `$EDITOR`).

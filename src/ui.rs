@@ -235,7 +235,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     app.wide = area.width >= 100;
     if let Some(Modal::Form(form)) = &app.modal {
-        start::draw(f, app, form, area);
+        let error = app.toast.as_ref().filter(|(_, err, at)| *err && at.elapsed().as_secs() < 5);
+        start::draw(f, form, &app.view.settings, &mut app.graphics, error.map(|(s, _, _)| s.as_str()), area);
         return;
     }
     let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(3), Constraint::Length(1)]).areas(area);
@@ -1932,6 +1933,26 @@ mod tests {
         let scrolled = screen(&mut app, 100, 30);
         assert!(scrolled.lines().any(|l| l.contains("NEEDS YOU") && l.contains("Build") && l.contains("Ready")));
         assert!(scrolled.lines().any(|l| l.contains("Last visible change") && l.contains("Decide")));
+    }
+
+    #[test]
+    fn draft_keeps_the_issue_clear_of_the_pair_and_the_shortcut_in_the_footer() {
+        for (w, h) in [(140, 40), (100, 30)] {
+            let mut app = demo();
+            app.view = crate::demo::view();
+            app.view.issues[0].body = "Long issue text\n".repeat(60);
+            app.on_key(KeyEvent::from(KeyCode::Char('3')));
+            app.on_key(KeyEvent::from(KeyCode::Enter));
+            let draft = screen(&mut app, w, h);
+            let lines: Vec<_> = draft.lines().collect();
+            let last_issue = lines.iter().rposition(|l| l.contains("Long issue text")).unwrap();
+            let pair = lines.iter().position(|l| l.contains("Builder") && l.contains("Reviewer")).unwrap();
+            assert!(pair > last_issue + 1 && lines[pair - 1].trim().is_empty());
+            assert!(lines.iter().any(|l| l.contains("Brief") && l.contains("Build") && l.contains("Review") && l.contains("CI") && l.contains("Ready")));
+            assert_eq!(draft.matches("↻").count(), app.view.settings.max_rounds as usize);
+            assert_eq!(draft.matches("ctrl-s").count(), 1);
+            assert!(draft.trim_end().lines().last().unwrap().contains("ctrl-s") && !draft.contains("Branch follows"));
+        }
     }
 
     #[test]

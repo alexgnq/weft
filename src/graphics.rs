@@ -84,6 +84,7 @@ pub struct Image {
 /// build node but checks and the review loop can finish in either order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Weave {
+    pub preview: bool,
     pub started: bool,
     pub pr: bool,
     pub passes: u32,
@@ -497,10 +498,11 @@ fn render_weave(w: u16, h: u16, data: Weave) -> Vec<u8> {
         Check::Passed => MINT,
         Check::Failed => CORAL,
         Check::Running => PEACH,
+        Check::Unknown if data.preview => mix_rgb(TRACK, MINT, 0.6),
         Check::Unknown => TRACK,
     };
-    let end = if data.ready { MINT } else { TRACK };
-    let build = if data.started { MINT } else { TRACK };
+    let end = if data.ready || data.preview { MINT } else { TRACK };
+    let build = if data.started || data.preview { MINT } else { TRACK };
     let review = if data.passes > 0 { IRIS } else { TRACK };
     let mut nodes = vec![
         (0.06, mid, MINT, true),
@@ -528,7 +530,7 @@ fn render_weave(w: u16, h: u16, data: Weave) -> Vec<u8> {
         let wave = (phase * std::f32::consts::PI * data.passes.min(5) as f32).sin();
         let upper = mid * (1.0 - split * 0.25);
         let lower = mid * (1.0 + split * 0.46);
-        let thread = if t < 0.24 { build } else if t > 0.81 { end } else if data.pr {
+        let thread = if t < 0.24 { build } else if t > 0.81 { end } else if data.pr || data.preview {
             mix_rgb(MINT, review, smoothstep(0.24, 0.48, t))
         } else { TRACK };
         let lower_color = if t > 0.81 { end } else { ci };
@@ -718,7 +720,7 @@ mod tests {
     fn cached_tracks_follow_ci_and_review_without_overwriting_live_placements() {
         let mut g = Graphics::with_cell_px((8, 16));
         let data = Weave {
-            started: true, pr: true, passes: 1, decisions: [1, 0, 1],
+            preview: false, started: true, pr: true, passes: 1, decisions: [1, 0, 1],
             ci: Check::Running, ready: false, closed: false,
         };
         let first = g.weave(26, 2, data);

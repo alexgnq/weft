@@ -18,6 +18,7 @@ pub(super) fn weave(m: &MissionView) -> Weave {
         _ => Check::Unknown,
     };
     Weave {
+        preview: false,
         started: m.m.dispatched,
         pr: m.m.pr.is_some() || m.pr.is_some(),
         passes: m.m.round,
@@ -29,7 +30,7 @@ pub(super) fn weave(m: &MissionView) -> Weave {
     }
 }
 
-fn axis(f: &mut Frame, r: Rect) {
+pub(super) fn axis(f: &mut Frame, r: Rect) {
     for (pct, label) in [(6, "Brief"), (24, "Build"), (52, "Review"), (78, "CI"), (94, "Ready")] {
         let label = if r.width < 32 && pct == 6 { "New" } else { label };
         let x = r.x + (r.width * pct / 100).saturating_sub(label.len() as u16 / 2);
@@ -37,8 +38,8 @@ fn axis(f: &mut Frame, r: Rect) {
     }
 }
 
-fn strands(f: &mut Frame, app: &mut App, r: Rect, data: Weave, bg: Color) {
-    if let Some(g) = &mut app.graphics {
+pub(super) fn strands(f: &mut Frame, graphics: &mut Option<graphics::Graphics>, r: Rect, data: Weave, bg: Color) {
+    if let Some(g) = graphics {
         let id = g.weave(r.width, r.height, data);
         graphics::place(f.buffer_mut(), r, id, bg);
         return;
@@ -53,6 +54,7 @@ fn strands(f: &mut Frame, app: &mut App, r: Rect, data: Weave, bg: Color) {
         Check::Failed => ("✗", RED),
         Check::Passed => ("✓", GREEN),
         Check::Running => ("…", AMBER),
+        Check::Unknown if data.preview => ("○", ACCENT),
         Check::Unknown => ("·", FAINT),
     };
     for x in at(6)..=at(94) {
@@ -63,7 +65,7 @@ fn strands(f: &mut Frame, app: &mut App, r: Rect, data: Weave, bg: Color) {
         } else {
             data.ready
         };
-        mark(x, upper, if active { "━" } else { "┄" }, if active { ACCENT } else { BORDER });
+        mark(x, upper, if active { "━" } else { "┄" }, if active || data.preview { ACCENT } else { BORDER });
         if x > at(24) && x < at(94) {
             mark(
                 x,
@@ -71,7 +73,7 @@ fn strands(f: &mut Frame, app: &mut App, r: Rect, data: Weave, bg: Color) {
                 "─",
                 if x <= at(78) {
                     ci.1
-                } else if data.ready {
+                } else if data.ready || data.preview {
                     ACCENT
                 } else {
                     BORDER
@@ -219,7 +221,7 @@ pub(super) fn changes(f: &mut Frame, app: &mut App, area: Rect) {
                 };
             let action = Span::styled(action, Style::new().fg(color));
             f.render_widget(Paragraph::new(vec![Line::from(state), Line::from(action)]), right);
-            strands(f, app, graph, data, bg);
+            strands(f, &mut app.graphics, graph, data, bg);
         }
         y += height;
     }

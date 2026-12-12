@@ -100,6 +100,9 @@ and issue body, then focuses the builder. The full-screen draft requires title a
 The reviewer follows the builder until manually changed. Weft prefers another model family
 and flags matching or unknown families. An empty branch previews `mission::branch_for` as the
 title or source changes: `<issue number>-<slug>`, `<ticket key>-<slug>`, or `<slug>`. The
+workspace and issue sit above a single builder/reviewer pair. When space permits, a strand
+below the workspace previews the route to Ready. Hollow nodes mark future stages. The loops
+show the automatic pass limit, capped at five, or one example pass for manual review. The
 worktree is `<worktrees>/<repo name>/<branch>`. The clone is from `repos`, else `<code dir>/<name>`
 whose `origin` is the repo. The base is `origin/HEAD`, else `main`. The brief has Why (the issue
 body), Work, Done when and the rules (`briefs/_rules.md`, written with defaults the first time).

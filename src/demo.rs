@@ -306,7 +306,7 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         ("agents", 150, 40, vec![Char('2')]),
         ("question", 150, 40, vec![]),
         ("triage", 150, 40, vec![Char('3')]),
-        ("new-mission", 150, 40, vec![Char('3'), Enter]),
+        ("new-mission", 140, 40, vec![Char('3'), Enter]),
         ("narrow", 100, 30, vec![]),
         ("weft-narrow", 100, 30, vec![]),
         ("compact", 72, 34, vec![]),
