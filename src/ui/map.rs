@@ -32,8 +32,9 @@ pub(super) fn weave(m: &MissionView) -> Weave {
 
 pub(super) fn axis(f: &mut Frame, r: Rect) {
     for (pct, label) in [(6, "Brief"), (24, "Build"), (52, "Review"), (78, "CI"), (94, "Ready")] {
-        let label = if r.width < 32 && pct == 6 { "New" } else { label };
-        let x = r.x + (r.width * pct / 100).saturating_sub(label.len() as u16 / 2);
+        let label = if r.width < 34 && pct == 6 { "New" } else { label };
+        let x = (r.x + (r.width * pct / 100).saturating_sub(label.len() as u16 / 2))
+            .min(r.right().saturating_sub(label.len() as u16));
         f.render_widget(dim(label), Rect::new(x, r.y, label.len() as u16, 1));
     }
 }

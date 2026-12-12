@@ -10,6 +10,8 @@ use crate::rex::{Block, Record};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
+pub mod inbox;
+
 pub const BASE: &[&str] = &["main", "master", "trunk", "develop"];
 pub const DAY_MS: i64 = 86_400_000;
 /// The app name Weft reports its own status under: never an agent.

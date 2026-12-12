@@ -18,7 +18,7 @@ mod urls;
 
 use anyhow::Result;
 use app::{App, Outside, Tab};
-use crossterm::event::{Event, EventStream, KeyEventKind};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind};
 use engine::{Cmd, Core};
 use futures::StreamExt;
 use std::io::Write;
@@ -30,6 +30,9 @@ const WAITED_INTERVAL: Duration = Duration::from_secs(60);
 const TOAST_TTL: Duration = Duration::from_millis(5_050);
 
 fn spinner_visible(app: &App) -> bool {
+    if app.inbox.is_some() {
+        return false;
+    }
     match app.tab {
         Tab::Missions => app
             .view
@@ -47,6 +50,9 @@ fn spinner_visible(app: &App) -> bool {
 }
 
 fn waited_visible(app: &App) -> bool {
+    if app.inbox.is_some() {
+        return true;
+    }
     match app.tab {
         Tab::Missions => false,
         Tab::Agents => app
@@ -128,6 +134,7 @@ fn report(needs: usize) {
 
 /// Runs the editor on `path` outside the TUI.
 fn edit(editor: &str, path: &str) -> Result<()> {
+    crossterm::execute!(std::io::stdout(), DisableMouseCapture)?;
     ratatui::restore();
     std::process::Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(path).status()?;
     Ok(())
@@ -192,6 +199,7 @@ async fn main() -> Result<()> {
     let mut dirty = true;
     let mut timer_deadline = next_redraw_deadline(&app, TokioInstant::now());
     let result: Result<()> = async {
+        crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
         loop {
             if dirty {
                 let t_draw = if timing::enabled() { Some(std::time::Instant::now()) } else { None };
@@ -202,9 +210,10 @@ async fn main() -> Result<()> {
                 if let Some(t) = t_draw {
                     timing::mark("draw", &format!("reason={reason} connected={} dur_us={}", app.view.connected, t.elapsed().as_micros()));
                 }
-                if reported != Some(app.view.needs) {
-                    reported = Some(app.view.needs);
-                    report(app.view.needs);
+                let needs = app.view.needs_count();
+                if reported != Some(needs) {
+                    reported = Some(needs);
+                    report(needs);
                 }
                 dirty = false;
                 timer_deadline = next_redraw_deadline(&app, TokioInstant::now());
@@ -217,6 +226,10 @@ async fn main() -> Result<()> {
                         }
                         reason = "key";
                         app.on_key(k);
+                        dirty = true;
+                    }
+                    Event::Mouse(mouse) if app.on_mouse(mouse) => {
+                        reason = "mouse";
                         dirty = true;
                     }
                     Event::Resize(..) => {
@@ -278,6 +291,7 @@ async fn main() -> Result<()> {
                     }
                 }
                 terminal = ratatui::init();
+                crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
                 terminal.clear()?;
                 if let Some(g) = &mut app.graphics {
                     g.ensure_static();
@@ -297,6 +311,7 @@ async fn main() -> Result<()> {
     if let Some(g) = &mut app.graphics {
         g.clear();
     }
+    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     let mut out = std::io::stdout();
     let _ = write!(out, "\x1b]7501;state=clear:app=rex-orchestrator\x1b\\");
@@ -318,6 +333,7 @@ async fn run_demo() -> Result<()> {
     let mut dirty = true;
     let mut timer_deadline = next_redraw_deadline(&app, TokioInstant::now());
     let result: Result<()> = async {
+        crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
         loop {
             if dirty {
                 terminal.draw(|f| ui::draw(f, &mut app))?;
@@ -333,6 +349,7 @@ async fn run_demo() -> Result<()> {
                         app.on_key(k);
                         dirty = true;
                     }
+                    Event::Mouse(mouse) if app.on_mouse(mouse) => dirty = true,
                     Event::Resize(..) => {
                         dirty = true;
                     }
@@ -356,6 +373,7 @@ async fn run_demo() -> Result<()> {
     if let Some(g) = &mut app.graphics {
         g.clear();
     }
+    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }

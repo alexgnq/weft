@@ -13,6 +13,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+mod inbox;
 mod map;
 mod start;
 
@@ -234,6 +235,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     f.render_widget(Block::new().style(Style::new().bg(BG_BASE)), area);
 
     app.wide = area.width >= 100;
+    app.badge = None;
     if let Some(Modal::Form(form)) = &app.modal {
         let error = app.toast.as_ref().filter(|(_, err, at)| *err && at.elapsed().as_secs() < 5);
         start::draw(f, form, &app.view.settings, &mut app.graphics, error.map(|(s, _, _)| s.as_str()), area);
@@ -241,7 +243,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(3), Constraint::Length(1)]).areas(area);
     header(f, app, head);
-    if app.detail || app.verdicts.is_some() {
+    if let Some(index) = app.inbox && app.verdicts.is_none() {
+        inbox::draw(f, app, body, index);
+    } else if app.detail || app.verdicts.is_some() {
         detail(f, app, body);
     } else if app.tab == Tab::Missions && area.width >= 72 && body.height >= 15 && !app.view.missions.is_empty() {
         map::changes(f, app, body);
@@ -304,7 +308,7 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
             Tab::Agents => "Agents",
             Tab::Triage => "Issues",
         };
-        let on = *t == app.tab;
+        let on = app.inbox.is_none() && *t == app.tab;
         let n = counts[i];
         let start = spans.iter().map(|s| s.width()).sum::<usize>();
         if on {
@@ -331,15 +335,16 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
 
     // Right status cluster: attention pill + Rex connection dot (always fits, even on narrow screens)
     let mut right: Vec<Span<'static>> = Vec::new();
-    if v.needs > 0 {
-        let label = if compact {
-            format!("◆ {}", v.needs)
-        } else {
-            format!("◆ {} need{} you", v.needs, if v.needs == 1 { "s" } else { "" })
-        };
-        right.push(pill(&label, AMBER, AMBER_BG));
-        right.push(Span::styled(" ", Style::new().bg(BG_ELEVATED)));
-    }
+    let n = v.needs_count();
+    let label = if compact {
+        format!("i ◆ {n}")
+    } else if n == 0 {
+        "i  Inbox empty".into()
+    } else {
+        format!("i  ◆ {n} need{} you", if n == 1 { "s" } else { "" })
+    };
+    right.push(if n > 0 { pill(&label, AMBER, AMBER_BG) } else { pill(&label, ACCENT, ACCENT_BG) });
+    right.push(Span::styled(" ", Style::new().bg(BG_ELEVATED)));
     let dot_c = if v.connected { GREEN } else { RED };
     if compact {
         right.push(Span::styled("● ", Style::new().fg(dot_c).bg(BG_ELEVATED)));
@@ -351,6 +356,11 @@ fn header(f: &mut Frame, app: &mut App, area: Rect) {
     let left_w: usize = spans.iter().map(|s| s.width()).sum();
     let right_w: usize = right.iter().map(|s| s.width()).sum();
     if left_w + right_w <= w {
+        let start = area.right() - right_w as u16;
+        app.badge = Some(start..start + right[0].width() as u16);
+        if app.inbox.is_some() {
+            active_span = Some((w - right_w, w - right_w + right[0].width()));
+        }
         spans.push(Span::styled(" ".repeat(w - left_w - right_w), Style::new().bg(BG_ELEVATED)));
         spans.extend(right);
     } else if left_w < w {
@@ -405,7 +415,10 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
         return keys;
     }
 
-    let mut list = match app.tab {
+    if app.inbox.is_some() && app.selected().is_none() {
+        return vec![("esc", "back"), ("R", "refresh")];
+    }
+    let mut list = match app.context() {
         Tab::Missions => match app.mission() {
             None => vec![("n", "new change"), ("3", "issues"), ("R", "refresh")],
             Some(m) if m.status.stage == Stage::Draft => {
@@ -454,10 +467,10 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
                 if can_review {
                     k.push(("r", "review"));
                 }
-                if impl_alive {
+                if impl_alive || (app.inbox.is_some() && asking) {
                     k.push(("g", "go"));
                 }
-                if rev_alive {
+                if rev_alive && !(app.inbox.is_some() && m.reviewer.as_deref() == Some("blocked")) {
                     k.push(("G", "reviewer"));
                 }
                 if can_open {
@@ -532,7 +545,20 @@ fn footer_keys(app: &App) -> Vec<(&'static str, &'static str)> {
             _ => vec![("n", "new change"), ("R", "refresh")],
         },
     };
-    if app.selected().is_some() {
+    if app.inbox.is_some() {
+        list.retain(|(k, _)| !matches!(*k, "↵" | "x" | "r"));
+        if let Some(m) = app.mission() {
+            match m.status.stage {
+                Stage::Review if m.asking().is_none() => list.insert(0, ("r", "review")),
+                Stage::Merged | Stage::Building if m.asking().is_none() => list.insert(0, ("x", "finish")),
+                Stage::Ready => list.sort_by_key(|(k, _)| *k != "o"),
+                _ => {}
+            }
+        } else if app.group().is_some_and(|g| g.agent.is_some()) {
+            list.push(("g", "go"));
+        }
+        list.push(("esc", "back"));
+    } else if app.selected().is_some() {
         if app.detail {
             list.insert(0, ("esc", "back"));
         } else {
@@ -875,7 +901,7 @@ fn row_text(app: &App, r: &Row, w: usize, on: bool, focused: bool, bg: Color, is
 }
 
 fn detail(f: &mut Frame, app: &mut App, area: Rect) {
-    match app.tab {
+    match app.context() {
         Tab::Missions => match app.mission().cloned() {
             Some(m) => mission_detail(f, app, &m, area),
             None => empty(
@@ -1658,6 +1684,7 @@ fn modal(f: &mut Frame, m: &Modal, area: Rect) {
             let left_rows: &[(&str, &str)] = &[
                 ("NAVIGATION", ""),
                 ("1 2 3 / tab", "Changes, Agents, Issues"),
+                ("i / esc", "Inbox, back"),
                 ("j k ↑ ↓", "move selection"),
                 ("space", "toggle detail"),
                 ("n", "new change"),
@@ -1909,8 +1936,121 @@ mod tests {
         let mv = MissionView { m, status: Status { stage: Stage::Verdicts, needs: Some("1 finding needs a decision".into()), next: Next::Nothing }, pr: Some(pr.clone()), threads, implementer: Some("idle".into()), reviewer: Some("done".into()) };
         let agent = Pane { block: "b1".into(), status: Some("blocked".into()), app: Some("claude-code".into()), msg: Some("Allow edit to src/retry.rs?".into()), name: "Retry webhook deliveries".into(), ..Default::default() };
         let group = Group { id: "b1".into(), agent: Some(agent), name: "Retry webhook deliveries".into(), app: Some("claude-code".into()), ended: false, cards: vec![Card { pr, column: Column::Review, reason: None, fixer: None }] };
-        app.view = View { missions: vec![mv], sessions: vec![SessionView { id: "s".into(), short: "a1b2c3".into(), label: "billing".into(), groups: vec![group], older: 0 }], needs: 2, connected: true, ..Default::default() };
+        app.view = View { missions: vec![mv], sessions: vec![SessionView { id: "s".into(), short: "a1b2c3".into(), label: "billing".into(), groups: vec![group], older: 0 }], connected: true, ..Default::default() };
+        app.view.inbox = crate::board::inbox::queue(&app.view.sessions, &app.view.missions, &Default::default(), now_ms());
         app
+    }
+
+    #[test]
+    fn inbox_opens_from_each_view_and_the_rendered_badge_without_replacing_detail() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let mut app = demo();
+        app.view = crate::demo::view();
+        for tab in ['1', '2', '3'] {
+            for key in [tab, 'j', ' '] {
+                app.on_key(KeyEvent::from(KeyCode::Char(key)));
+            }
+            let before = app.selected();
+            app.on_key(KeyEvent::from(KeyCode::Char('i')));
+            let text = screen(&mut app, 100, 30);
+            let header = text.lines().nth(2).unwrap();
+            assert!(header.contains("oldest first") && header.contains("Ready"));
+            for label in ["4 need you", "Decide on findings", "CI failed", "Builder asks", "Ready to merge", "billing", "web"] {
+                assert!(text.contains(label), "missing {label}:\n{text}");
+            }
+            app.on_key(KeyEvent::from(KeyCode::Char('f')));
+            assert!(screen(&mut app, 100, 30).contains("Fix or drop"));
+            app.on_key(KeyEvent::from(KeyCode::Esc));
+            assert_eq!(app.inbox, Some(0));
+            app.on_key(KeyEvent::from(KeyCode::Esc));
+            assert!(app.detail && app.inbox.is_none());
+            assert_eq!(app.selected(), before);
+        }
+        for width in [72, 100, 140] {
+            let text = screen(&mut app, width, 30);
+            let x = text.lines().next().unwrap().split_once("◆ 4").unwrap().0.width() as u16;
+            let click = |column, row| MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: crossterm::event::KeyModifiers::NONE,
+            };
+            assert!(!app.on_mouse(click(x, 1)) && !app.on_mouse(click(width - 1, 0)));
+            assert!(app.on_mouse(click(x, 0)));
+            app.on_key(KeyEvent::from(KeyCode::Esc));
+        }
+    }
+
+    #[test]
+    fn inbox_uses_the_asking_reviewer_and_restores_a_regrouped_change() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        let mut v = crate::demo::view();
+        let index = v.missions.iter().position(|m| m.m.id == "usage-alerts").unwrap();
+        let block = v.missions[index].m.reviewer.block.clone().unwrap();
+        let key = |c| KeyEvent::from(KeyCode::Char(c));
+        app.view = v.clone();
+        app.on_key(key('i'));
+        v.missions[index].reviewer = Some("blocked".into());
+        v.missions[index].status.needs = Some("Reviewer has a question".into());
+        v.inbox = crate::board::inbox::queue(&v.sessions, &v.missions, &Default::default(), now_ms());
+        app.update(v);
+        assert_eq!(app.mission().unwrap().m.id, "retry-webhooks");
+        app.on_key(KeyEvent::from(KeyCode::Home));
+        let pos = app.view.inbox.iter().position(|i| i.key == format!("ask:{block}")).unwrap();
+        for _ in 0..pos {
+            app.on_key(key('j'));
+        }
+        app.on_key(key('a'));
+        app.on_key(key('g'));
+        assert!(matches!(rx.try_recv(), Ok(crate::engine::Cmd::Question { block: b }) if b == block));
+        assert!(matches!(rx.try_recv(), Ok(crate::engine::Cmd::Focus { block: b }) if b == block));
+        let mut next = crate::demo::view();
+        let retry = next.missions.iter_mut().find(|m| m.m.id == "retry-webhooks").unwrap();
+        retry.status.needs = None;
+        retry.status.stage = Stage::Fixing;
+        next.inbox = crate::board::inbox::queue(&next.sessions, &next.missions, &Default::default(), now_ms());
+        app.update(next);
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mission().unwrap().m.id, "retry-webhooks");
+    }
+
+    #[test]
+    fn inbox_dispatches_to_the_selected_request_and_advances_only_on_resolution() {
+        use crate::engine::Cmd;
+        use KeyCode::{Char, Down};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(tx);
+        app.view = crate::demo::view();
+        app.tab = Tab::Triage;
+        let press = |app: &mut App, k| app.on_key(KeyEvent::from(k));
+        press(&mut app, Char('i'));
+        press(&mut app, Char('f'));
+        press(&mut app, Char('y'));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Verdict { id, thread, .. }) if id == "retry-webhooks" && thread == "t1"));
+        let mut next = app.view.clone();
+        next.inbox.remove(0);
+        app.update(next);
+        assert!(app.verdicts.is_none());
+        press(&mut app, Char('c'));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::CiRound { url }) if url.ends_with("/web/pull/1204")));
+        assert_eq!(app.inbox, Some(0));
+        press(&mut app, Down);
+        let mut next = app.view.clone();
+        next.inbox.remove(0);
+        app.update(next);
+        for key in ['a', 'g'] {
+            press(&mut app, Char(key));
+            assert!(matches!(rx.try_recv(), Ok(Cmd::Question { block } | Cmd::Focus { block }) if block == "export-rounding-impl"));
+        }
+        press(&mut app, Down);
+        press(&mut app, Char('o'));
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Open { url }) if url.ends_with("/ledger/pull/88")));
+        let mut next = app.view.clone();
+        next.inbox.clear();
+        next.missions.retain(|m| !m.needs_you());
+        app.update(next);
+        let resting = screen(&mut app, 100, 30);
+        assert!(resting.contains("Inbox is empty") && resting.contains("Usage alerts per plan"));
+        press(&mut app, Char('o'));
+        assert!(rx.try_recv().is_err(), "must not act on the issue underneath");
     }
 
     #[test]
@@ -2146,15 +2286,16 @@ mod tests {
                 .unwrap_or(0)
         };
         // The demo's blocked agent and failing PR both belong to missions already listed.
-        assert_eq!(v.needs, section("Needs you"));
+        assert_eq!(v.needs_count(), section("Needs you"));
         assert!(section("Drafts") >= 1, "a draft waits to be dispatched, it doesn't need you");
         let draft = v.missions.iter().position(|m| m.status.stage == crate::mission::Stage::Draft).unwrap();
         let mut more = v.clone();
         more.missions.remove(draft);
-        assert_eq!(crate::engine::needs_count(&more.sessions, &more.missions), v.needs, "drafts never count");
+        let count = |v: &View| crate::board::inbox::queue(&v.sessions, &v.missions, &Default::default(), now_ms()).len();
+        assert_eq!(count(&more), v.needs_count(), "drafts never count");
         let export = more.missions.iter().position(|m| m.m.id == "export-rounding").unwrap();
         more.missions.remove(export);
-        assert_eq!(crate::engine::needs_count(&more.sessions, &more.missions), v.needs, "its blocked agent counts once it has no mission");
+        assert_eq!(count(&more), v.needs_count(), "its blocked agent counts once it has no mission");
     }
 
     #[test]

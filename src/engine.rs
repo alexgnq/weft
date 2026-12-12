@@ -9,6 +9,7 @@
 //! otherwise, never with nothing to follow.
 
 use crate::board::{self, Entry, Group, Pane};
+use crate::board::inbox;
 use crate::github::{BranchAsk, Gh, Issue, Pr};
 use crate::mission::{self, Judged, Mission, Next, Note, Role, Stage, Status, Waiting};
 use crate::rex::{Change, Rex, World, short_id};
@@ -105,25 +106,6 @@ pub struct MissionView {
     pub reviewer: Option<String>,
 }
 
-impl MissionView {
-    /// The mission waits on the person: not a draft, not closed out.
-    pub fn needs_you(&self) -> bool {
-        !self.m.closed_out && self.status.stage != Stage::Draft && self.status.stage != Stage::Closed && self.status.needs.is_some()
-    }
-}
-
-/// What needs the person, each thing once: missions that need them, then blocked agents and PRs
-/// that need them and belong to no open mission (those show on the mission already).
-pub fn needs_count(sessions: &[SessionView], missions: &[MissionView]) -> usize {
-    let open: Vec<&MissionView> = missions.iter().filter(|m| !m.m.closed_out).collect();
-    let in_mission_block = |b: &str| open.iter().any(|m| [&m.m.implementer.block, &m.m.reviewer.block].iter().any(|x| x.as_deref() == Some(b)));
-    let in_mission_pr = |u: &str| open.iter().any(|m| m.m.pr.as_deref() == Some(u));
-    let groups = || sessions.iter().flat_map(|s| &s.groups);
-    missions.iter().filter(|m| m.needs_you()).count()
-        + groups().filter_map(|g| g.agent.as_ref()).filter(|a| a.status.as_deref() == Some("blocked") && !in_mission_block(&a.block)).count()
-        + groups().flat_map(|g| &g.cards).filter(|c| c.column == board::Column::Needs && !in_mission_pr(&c.pr.url)).count()
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     pub own_session: Option<String>,
@@ -132,12 +114,16 @@ pub struct View {
     pub issues: Vec<Issue>,
     pub issues_state: String,
     pub error: Option<String>,
-    pub needs: usize,
+    pub inbox: Vec<inbox::Item>,
     pub connected: bool,
     pub settings: Settings,
 }
 
 impl View {
+    pub fn needs_count(&self) -> usize {
+        self.inbox.len()
+    }
+
     /// The agent a block belongs to, wherever it is.
     pub fn pane(&self, block: &str) -> Option<&Pane> {
         self.sessions.iter().flat_map(|s| &s.groups).filter_map(|g| g.agent.as_ref()).find(|p| p.block == block)
@@ -148,6 +134,7 @@ impl View {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
+    first_seen: BTreeMap<String, i64>,
     /// PRs each session's terminals produced: session -> url -> entry.
     found: BTreeMap<String, BTreeMap<String, Entry>>,
     /// Merged and closed PRs: final, never asked about again.
@@ -428,7 +415,7 @@ impl Core {
                 }
                 _ = debounce => { pending = None; self.refresh().await; }
                 Some(cmd) = cmds.recv() => { self.command(cmd).await; self.publish(None); }
-                Some(msg) = internal.recv() => { self.internal(msg); self.advance(); self.save(); self.publish(None); }
+                Some(msg) = internal.recv() => { self.internal(msg); self.advance(); self.publish(None); }
                 _ = fallback.tick() => { self.refresh().await; }
                 _ = github_due => { self.ask_github(); }
             }
@@ -488,7 +475,6 @@ impl Core {
                         self.dirty_saved = true;
                     }
                 }
-                self.save();
                 self.publish(None);
             }
             Change::BlockClosed { ref block, .. } => {
@@ -500,7 +486,6 @@ impl Core {
                 }
                 self.since.remove(&bid);
                 self.advance();
-                self.save();
                 self.publish(None);
             }
             Change::Status { ref block, .. } | Change::StatusRemoved { ref block, .. } | Change::Process { ref block, .. } => {
@@ -568,7 +553,6 @@ impl Core {
             }
         }
         self.advance();
-        self.save();
         self.publish(None);
     }
 
@@ -771,7 +755,6 @@ impl Core {
             self.next_github = Some(Instant::now());
         }
         self.advance();
-        self.save();
         self.publish(Some(&by_session));
     }
 
@@ -1322,7 +1305,6 @@ impl Core {
             Cmd::NewMission(d) => match self.new_mission(d).await {
                 Ok((id, path)) => {
                     // The UI asks about the mission once the brief is edited: it must have it by then.
-                    self.save();
                     self.publish(None);
                     let _ = self.ui.send(UiMsg::Edit { id, path });
                 }
@@ -1360,7 +1342,6 @@ impl Core {
             Cmd::SendRound { id } => self.send_round(&id),
             Cmd::CloseOut { id } => self.close_out(&id),
         }
-        self.save();
     }
 
     fn preview(&self, url: String, ci: bool) {
@@ -1563,6 +1544,12 @@ impl Core {
         }
     }
 
+    fn loading_pr(&self, m: &Mission) -> bool {
+        !m.closed_out && m.dispatched && m.pr.as_ref().is_some_and(|url| {
+            self.info_of(url).is_none_or(|p| p.open() && !self.threads.contains_key(&m.id))
+        })
+    }
+
     fn publish(&mut self, precomputed: Option<&[(String, Vec<Pane>)]>) {
         let now = now_ms();
         let own = self.own_session();
@@ -1585,7 +1572,7 @@ impl Core {
             .iter()
             .map(|m| {
                 let (pr, threads, i, r) = self.facts_of(m);
-                let status = mission::status(
+                let mut status = mission::status(
                     m,
                     &mission::Facts {
                         pr: pr.as_ref(),
@@ -1596,10 +1583,31 @@ impl Core {
                         max_rounds: self.settings.max_rounds,
                     },
                 );
+                // The Rex snapshot often arrives before GitHub. An unread PR isn't a missing
+                // builder, and unread findings aren't evidence that a change is ready.
+                if self.loading_pr(m) && i.as_deref() != Some("blocked") && r.as_deref() != Some("blocked") {
+                    status.needs = None;
+                    if status.stage == Stage::Ready {
+                        status.stage = Stage::Review;
+                    }
+                }
                 MissionView { status, m: m.clone(), pr, threads, implementer: i, reviewer: r }
             })
             .collect();
-        let needs = needs_count(&sessions, &missions);
+        let inbox = inbox::queue(&sessions, &missions, &self.saved.first_seen, now);
+        if self.initialized && self.connected {
+            let waits = inbox::waits(&inbox, &self.saved.first_seen, |url| {
+                (self.info_of(url).is_none() && self.saved.found.values().any(|f| f.contains_key(url)))
+                    || self.missions.iter().any(|m| m.pr.as_deref() == Some(url) && self.loading_pr(m))
+            });
+            if waits != self.saved.first_seen {
+                self.saved.first_seen = waits;
+                self.dirty_saved = true;
+            }
+        }
+        if self.initialized {
+            self.save();
+        }
         let next = View {
             own_session: own,
             sessions,
@@ -1607,7 +1615,7 @@ impl Core {
             issues: self.issues.clone(),
             issues_state: self.issues_state.clone(),
             error: self.error.clone(),
-            needs,
+            inbox,
             connected: self.connected,
             settings: self.settings.clone(),
         };
@@ -1624,7 +1632,7 @@ impl Core {
             let pane_count: usize = cur.sessions.iter().map(|s| s.groups.len()).sum();
             crate::timing::mark(
                 "publish",
-                &format!("connected={} sessions={} groups={} needs={}", cur.connected, cur.sessions.len(), pane_count, cur.needs),
+                &format!("connected={} sessions={} groups={} needs={}", cur.connected, cur.sessions.len(), pane_count, cur.needs_count()),
             );
         }
     }

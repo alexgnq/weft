@@ -60,6 +60,7 @@ fn mission(id: &str, title: &str, repo: &str, n: Option<u64>, round: u32) -> Mis
         id: id.into(),
         title: title.into(),
         repo: repo.into(),
+        session: if repo == "acme/web" { "s2" } else { "s1" }.into(),
         branch: match n {
             Some(n) => format!("{n}-{id}"),
             None => id.into(),
@@ -167,6 +168,12 @@ pub fn view() -> View {
         MissionView { m, status, pr, threads, implementer, reviewer }
     };
 
+    let now = now_ms();
+    let first_seen = [
+        (format!("findings:{}", retry_pr.url), now - 31 * MIN),
+        (format!("ci:{}", login_pr.url), now - 18 * MIN),
+        (format!("ready:{}", ledger_pr.url), now - 2 * MIN),
+    ].into_iter().collect();
     let missions = vec![
         build_mv(merged, Some(merged_pr), vec![], None, None),
         build_mv(draft, None, vec![], None, None),
@@ -177,7 +184,7 @@ pub fn view() -> View {
         build_mv(retry, Some(retry_pr.clone()), retry_threads, None, Some("done")),
     ];
 
-    let needs = crate::engine::needs_count(&sessions, &missions);
+    let inbox = crate::board::inbox::queue(&sessions, &missions, &first_seen, now);
 
     let issue = |repo: &str, n: u64, title: &str, labels: &[&str], ago: i64, body: &str| Issue {
         url: format!("https://github.com/{repo}/issues/{n}"),
@@ -195,7 +202,7 @@ pub fn view() -> View {
         issue("acme/ledger", 93, "Export a tenant's ledger as CSV", &["feature"], 1440, "Finance wants a CSV per tenant and month."),
         issue("acme/billing-api", 476, "Webhook signatures should include a timestamp", &["security"], 2880, "Replay protection: sign the timestamp with the body."),
     ];
-    View { own_session: Some("s1".into()), sessions, missions, issues, issues_state: String::new(), error: None, needs, connected: true, settings }
+    View { own_session: Some("s1".into()), sessions, missions, issues, issues_state: String::new(), error: None, inbox, connected: true, settings }
 }
 
 fn hex(c: Color, default: &str) -> String {
@@ -302,6 +309,9 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     };
     let shots: Vec<(&str, u16, u16, Vec<crossterm::event::KeyCode>)> = vec![
         ("missions", 150, 40, vec![]),
+        ("inbox", 140, 40, vec![Char('i')]),
+        ("inbox-narrow", 100, 30, vec![Char('i')]),
+        ("inbox-empty", 100, 30, vec![Char('i')]),
         ("verdicts", 150, 40, vec![Char('f')]),
         ("agents", 140, 40, vec![Char('2')]),
         ("question", 150, 40, vec![]),
@@ -325,7 +335,13 @@ pub fn write_frames(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
         if name == "narrow" || name == "compact" {
             app.graphics = None;
         }
-        if name == "question" {
+        if name == "inbox-empty" {
+            app.view.missions.retain(|m| !m.needs_you());
+            for s in &mut app.view.sessions {
+                s.groups.retain(|g| g.agent.as_ref().is_some_and(|a| a.status.as_deref() == Some("working")));
+            }
+            app.view.inbox = crate::board::inbox::queue(&app.view.sessions, &app.view.missions, &Default::default(), now_ms());
+        } else if name == "question" {
             app.on_key(crossterm::event::KeyEvent::from(Char('2')));
             app.on_msg(crate::engine::UiMsg::Question {
                 block: "export-rounding-impl".into(),

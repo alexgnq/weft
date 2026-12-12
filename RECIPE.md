@@ -15,6 +15,7 @@ so a full-screen terminal app does both.
 | `src/engine.rs` | The core: one task owns all state, reads Rex and GitHub, moves changes, publishes a `View` |
 | `src/mission.rs` | Changes: stages, the ready gate, briefs (pure) |
 | `src/board.rs` | Agents and their PRs: owners, columns (pure) |
+| `src/board/inbox.rs` | Requests across sessions, deduplication and wait times (pure) |
 | `src/urls.rs`, `src/rounds.rs` | PR links in terminal text; messages for agents; reading an agent's choices (pure) |
 | `src/settings.rs` | settings.json, agent profiles, model families (pure) |
 | `src/app.rs`, `src/ui.rs`, `src/ui/` | Keys and drawing, including the map, agent tiles and new change screen |
@@ -31,7 +32,8 @@ All in `~/.config/rex/orchestrator/` (`REXO_DIR` overrides it, for tests):
 - `missions.json`: every change.
 - `board.json`: PRs each session's terminals produced (`found`, with who named it when and who ran
   `gh pr create`), merged and closed PRs (final), rejected references (a week), each folder's
-  `origin`, ended agents' names, and the signature each terminal was last read at.
+  `origin`, ended agents' names, the signature each terminal was last read at and the first
+  time Weft saw each outstanding Inbox request (`first_seen`, epoch milliseconds).
 - `briefs/<change>.md`, `briefs/<change>-review.md`, `briefs/_rules.md`.
 
 ## Views
@@ -55,6 +57,21 @@ beside the list. Below 100 columns, Space opens detail and Esc returns. Space al
 detail on wide screens. Enter on a change opens detail on narrow screens or decisions on wide
 ones. Below 72 columns or 18 rows, compact lists replace the map and tiles. The footer follows
 the selection and keeps `? help` pinned right.
+
+**Inbox** is a mode over the three views. Press `i` or click the header badge. Esc or `i`
+returns to the previous view, selection and detail level. The queue shows the oldest request
+first, its session and wait, the change or agent, and the change's strands when space permits.
+It includes the current action for each change under Needs you, plus blocked agents and failed
+CI on PRs in the Needs you column. A question counts once per block and CI once per PR across
+sessions. An open change takes precedence over a separate card for its PR. Drafts don't count.
+
+`a` answers, `g` goes to the asking agent, `f` opens decisions, `c` previews a CI message and
+`o` opens the PR. The usual confirmation and send steps still apply. Opening a PR doesn't merge
+it or clear the request. A refresh keeps the selection by request, advancing to the next when
+it clears, then back to the oldest. With none waiting, Inbox shows active changes, working
+agents and pending CI. For a new question Weft uses Rex's state time when available. Other waits
+start on first sight. A restart keeps those times while GitHub data loads. Deciding findings
+and sending that feedback share one wait. A new action on the same PR starts a new wait.
 
 At startup `rexo` probes Kitty graphics protocol support (`a=q`) with a short timeout. When the
 terminal answers `OK` (Rex / libghostty does), `src/graphics.rs` uploads small procedural RGBA
@@ -189,8 +206,7 @@ choice isn't picked.
   `rex run` (new window) and `rex split`, with `--interactive` so agents find their login PATH.
 - Every call passes `--autostart=false`.
 - Weft reports `blocked` ("N need you") or `idle` as app `rex-orchestrator` (OSC 7501),
-  and `clear` when it quits. N counts each thing once, the same as the header badge: changes under
-  Needs you (never drafts), plus blocked agents and Needs-you PRs that belong to no open change.
+  and `clear` when it quits. N and the header badge both use the length of the published Inbox.
 - **Drawing**: keys, resizes, changed snapshots and UI messages trigger redraws. A selection or
   status change briefly lights the selection, every 40 ms for 240 ms. Working agents use a
   120 ms spinner timer, toasts expire once and relative times update every minute.

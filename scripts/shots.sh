@@ -11,8 +11,8 @@ for f in "$OUT"/*.html; do
   n=$(basename "$f" .html)
   case "$n" in
     compact) S=640,606 ;;
-    agents|new-mission) S=1215,710 ;;
-    *narrow|blank) S=880,540 ;;
+    agents|new-mission|inbox) S=1215,710 ;;
+    *narrow|blank|inbox-empty) S=880,540 ;;
     *) S=1300,710 ;;
   esac
   "$CHROME" --headless=new --disable-gpu --hide-scrollbars --user-data-dir="$OUT/.chrome/$n" \

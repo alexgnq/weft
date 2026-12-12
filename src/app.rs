@@ -2,10 +2,11 @@
 //! as a `Cmd`.
 
 use crate::board::{Column, Group};
+use crate::board::inbox;
 use crate::engine::{Cmd, Draft, MissionView, UiMsg, View};
 use crate::mission::Stage;
 use crate::rounds::{Choice, Verdict};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::time::Instant;
 use tokio::sync::mpsc;
 
@@ -34,6 +35,16 @@ pub enum Row {
 impl Row {
     pub fn selectable(&self) -> bool {
         !matches!(self, Row::Heading(_) | Row::Note(_))
+    }
+
+    fn identity<'a>(&self, view: &'a View) -> Option<(&'a str, &'a str)> {
+        match *self {
+            Row::Mission(i) => Some(("", &view.missions[i].m.id)),
+            Row::Agent(s, g) => Some((&view.sessions[s].id, &view.sessions[s].groups[g].id)),
+            Row::Card(s, g, c) => Some((&view.sessions[s].id, &view.sessions[s].groups[g].cards[c].pr.url)),
+            Row::Issue(i) => Some(("", &view.issues[i].url)),
+            _ => None,
+        }
     }
 }
 
@@ -99,6 +110,8 @@ pub struct App {
     pub tab: Tab,
     pub view: View,
     pub sel: [usize; 3],
+    pub inbox: Option<usize>,
+    pub badge: Option<std::ops::Range<u16>>,
     /// Expand the selected item to fill the screen.
     pub detail: bool,
     /// Giving verdicts: the selected finding.
@@ -121,6 +134,8 @@ impl App {
             tab: Tab::Missions,
             view: View::default(),
             sel: [0; 3],
+            inbox: None,
+            badge: None,
             detail: false,
             verdicts: None,
             modal: None,
@@ -148,11 +163,30 @@ impl App {
 
     pub fn update(&mut self, view: View) {
         if self.view.missions.iter().zip(&view.missions).any(|(old, new)| old.status != new.status)
-            || self.view.needs != view.needs
+            || self.view.inbox != view.inbox
         {
             self.motion = Some(Instant::now());
         }
-        self.view = view;
+        if let Some(index) = self.inbox.take() {
+            let previous = self.selected();
+            // Keep the same request through reordering. When it disappears, prefer its successor.
+            let mut remaining = self.view.inbox.iter().skip(index);
+            let position = |old: &inbox::Item| view.inbox.iter().position(|i| i.key == old.key);
+            self.inbox = Some(remaining.next().and_then(position).unwrap_or_else(|| {
+                self.verdicts = None;
+                remaining.find_map(position).unwrap_or(0)
+            }));
+            // The underlying tab can regroup while an answer is sent or a review finishes.
+            let old = std::mem::replace(&mut self.view, view);
+            if let Some(id) = previous.and_then(|row| row.identity(&old))
+                && let Some(pos) = self.rows().iter().filter(|r| r.selectable()).position(|r| r.identity(&self.view) == Some(id))
+            {
+                let tab = self.tab_i();
+                self.sel[tab] = pos;
+            }
+        } else {
+            self.view = view;
+        }
     }
 
     pub fn mission_rows(&self) -> Vec<Row> {
@@ -219,8 +253,25 @@ impl App {
         TABS.iter().position(|t| *t == self.tab).unwrap()
     }
 
+    pub fn context(&self) -> Tab {
+        match self.inbox.and_then(|i| self.view.inbox.get(i)) {
+            Some(item) => match item.target {
+                inbox::Target::Change(_) => Tab::Missions,
+                _ => Tab::Agents,
+            },
+            None => self.tab,
+        }
+    }
+
     /// The selected row, kept on something selectable.
     pub fn selected(&self) -> Option<Row> {
+        if let Some(i) = self.inbox {
+            return Some(match self.view.inbox.get(i)?.target {
+                inbox::Target::Change(m) => Row::Mission(m),
+                inbox::Target::Agent(s, g) => Row::Agent(s, g),
+                inbox::Target::Pr(s, g, c) => Row::Card(s, g, c),
+            });
+        }
         let rows = self.rows();
         let sel: Vec<&Row> = rows.iter().filter(|r| r.selectable()).collect();
         if sel.is_empty() {
@@ -235,14 +286,19 @@ impl App {
     }
 
     fn move_sel(&mut self, d: i64) {
-        let n = self.rows().iter().filter(|r| r.selectable()).count() as i64;
-        let i = self.tab_i();
+        let (sel, n) = if let Some(index) = &mut self.inbox {
+            (index, self.view.inbox.len())
+        } else {
+            let n = self.rows().iter().filter(|r| r.selectable()).count();
+            let i = self.tab_i();
+            (&mut self.sel[i], n)
+        };
         if n == 0 {
             return;
         }
-        let next = ((self.sel[i].min(n as usize - 1) as i64 + d).clamp(0, n - 1)) as usize;
-        if self.sel[i] != next {
-            self.sel[i] = next;
+        let next = ((*sel).min(n - 1) as i64 + d).clamp(0, n as i64 - 1) as usize;
+        if *sel != next {
+            *sel = next;
             self.motion = Some(Instant::now());
         }
     }
@@ -326,6 +382,17 @@ impl App {
 
     // ---- keys ----
 
+    pub fn on_mouse(&mut self, event: MouseEvent) -> bool {
+        if event.kind == MouseEventKind::Down(MouseButton::Left) && event.row == 0
+            && self.badge.as_ref().is_some_and(|r| r.contains(&event.column))
+            && self.modal.is_none() && self.verdicts.is_none() && self.inbox.is_none()
+        {
+            self.inbox = Some(0);
+            return true;
+        }
+        false
+    }
+
     pub fn on_key(&mut self, k: KeyEvent) {
         if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
             self.quit = true;
@@ -342,6 +409,8 @@ impl App {
         match k.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            KeyCode::Char('i') if self.inbox.is_none() => self.inbox = Some(0),
+            KeyCode::Char('i') | KeyCode::Esc if self.inbox.is_some() => self.inbox = None,
             KeyCode::Char('1') => self.switch(Tab::Missions),
             KeyCode::Char('2') => self.switch(Tab::Agents),
             KeyCode::Char('3') => self.switch(Tab::Triage),
@@ -355,15 +424,17 @@ impl App {
             KeyCode::End => self.move_sel(10_000),
             KeyCode::Char('R') => {
                 self.send(Cmd::Refresh);
-                if self.tab == Tab::Triage {
+                if self.inbox.is_none() && self.tab == Tab::Triage {
                     self.send(Cmd::Triage);
                 }
                 self.toast("Refreshing", false);
             }
+            _ if self.inbox.is_some() && self.selected().is_none() => {}
+            KeyCode::Char(' ') | KeyCode::Char('n') if self.inbox.is_some() => {}
             KeyCode::Char('n') => self.new_form(None),
             KeyCode::Char(' ') if self.selected().is_some() => self.detail = !self.detail,
             KeyCode::Esc if self.detail => self.detail = false,
-            _ => match self.tab {
+            _ => match self.context() {
                 Tab::Missions => self.mission_key(k),
                 Tab::Agents => self.agent_key(k),
                 Tab::Triage => self.triage_key(k),
@@ -372,6 +443,7 @@ impl App {
     }
 
     fn switch(&mut self, t: Tab) {
+        self.inbox = None;
         self.tab = t;
         self.detail = false;
         if t == Tab::Triage && !self.triage_loaded {
@@ -385,14 +457,16 @@ impl App {
         let id = m.m.id.clone();
         let alive = |b: &Option<String>| b.clone().filter(|b| self.view.pane(b).is_some());
         match k.code {
-            KeyCode::Enter if !self.wide => self.detail = true,
+            KeyCode::Enter if !self.wide && self.inbox.is_none() => self.detail = true,
             KeyCode::Enter | KeyCode::Char('f') | KeyCode::Char('v') => {
                 if self.findings().is_empty() {
                     if k.code != KeyCode::Enter {
                         self.toast("No open findings", false);
                     }
                 } else {
-                    self.detail = true;
+                    if self.inbox.is_none() {
+                        self.detail = true;
+                    }
                     self.verdicts = Some(0);
                 }
             }
@@ -405,7 +479,7 @@ impl App {
             }
             KeyCode::Char('r') => self.send(Cmd::Review { id }),
             KeyCode::Char('s') => self.send(Cmd::SendRound { id }),
-            KeyCode::Char('g') => match alive(&m.m.implementer.block) {
+            KeyCode::Char('g') => match self.inbox.and_then(|_| m.asking().map(String::from)).or_else(|| alive(&m.m.implementer.block)) {
                 Some(b) => self.send(Cmd::Focus { block: b }),
                 None => self.toast("The builder's pane is gone", true),
             },
@@ -414,10 +488,7 @@ impl App {
                 None => self.toast("No reviewer pane", true),
             },
             KeyCode::Char('a') => {
-                let asking = [(&m.m.implementer.block, &m.implementer), (&m.m.reviewer.block, &m.reviewer)]
-                    .into_iter()
-                    .find(|(b, st)| b.is_some() && st.as_deref() == Some("blocked"))
-                    .and_then(|(b, _)| b.clone());
+                let asking = m.asking().map(String::from);
                 match asking.or(alive(&m.m.implementer.block)) {
                     Some(b) => self.send(Cmd::Question { block: b }),
                     None => self.toast("Nobody to answer", true),
@@ -459,7 +530,7 @@ impl App {
             KeyCode::Char('?') => self.modal = Some(Modal::Help),
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.verdicts = None;
-                if self.wide {
+                if self.wide && self.inbox.is_none() {
                     self.detail = false;
                 }
             }

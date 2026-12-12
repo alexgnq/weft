@@ -14,6 +14,11 @@ answer without switching panes. Rex's sidebar also shows how many things need yo
 
 **Issues** lists the GitHub issues from your searches. Press Enter to draft a change from one.
 
+Press `i` in any view or click the **N need you** badge to open **Inbox**. It puts the oldest
+request first across all Rex sessions. Answer a question, decide on findings or check a failed
+build without switching tabs. When a request clears, the next one takes its place. An empty
+Inbox shows what's still running. Esc takes you back to the item you left.
+
 ## Needs
 
 - Rex.
@@ -44,6 +49,7 @@ Use `REXO_NO_GRAPHICS=1 rexo --demo` to see the Unicode version.
 | Where | Keys |
 |---|---|
 | Main views | `1` `2` `3` or Tab switch views · `j` `k` move · Space toggle detail · Esc back · `n` new change · `R` refresh · `?` keys · `q` quit |
+| Inbox | `i` open · `j` `k` move · `a` answer · `f` decide · `c` preview CI failure · `o` open PR · `g` go to agent · Esc back |
 | Changes | `d` start a draft · `e` edit brief · `X` discard draft · `f` decide on findings · `s` send feedback · `r` review now · `g`/`G` go to builder/reviewer · `a` answer · `c` send CI failure · `o` open PR or source · `x` finish |
 | Findings | `y` fix · `n` drop with a reason · `u` undo · `o` open thread · `s` send feedback · Esc back |
 | Agents | Enter go to · `a` answer · `s` say · `c` send CI failure · `t` send review threads · `o` open the PR |
