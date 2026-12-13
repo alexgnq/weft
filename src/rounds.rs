@@ -18,6 +18,8 @@ static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static OPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*([❯›>▶→])?\s*(\d{1,2})\.\s+(\S.*?)\s*$").unwrap());
+/// The selected line of a picker without numbers ("❯ Yes, I trust this folder").
+static MARKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*[❯›▶→]\s+)(\S.*?)\s*$").unwrap());
 
 /// Cuts `s` to `n` characters, ending in an ellipsis when it was longer.
 pub fn clip(s: &str, n: usize) -> String {
@@ -266,11 +268,17 @@ pub struct Choice {
     pub selected: bool,
 }
 
-/// Numbered choices on an agent's screen ("❯ 1. Yes", "  2. No (Esc)"). Only the last block of
-/// choices counts: older ones scrolled up are answered already.
+/// The choices on an agent's screen: numbered ("❯ 1. Yes", "  2. No (Esc)"), else a picker without
+/// numbers, which gets them here. Only the last block of choices counts: older ones scrolled up are
+/// answered already.
 pub fn parse_options(screen: &str) -> Vec<Choice> {
     let lines: Vec<String> =
         screen.split('\n').map(|l| l.chars().map(|c| if "│┃║".contains(c) { ' ' } else { c }).collect()).collect();
+    let numbered = numbered_options(&lines);
+    if numbered.is_empty() { unnumbered_options(&lines) } else { numbered }
+}
+
+fn numbered_options(lines: &[String]) -> Vec<Choice> {
     let mut out: Vec<Choice> = Vec::new();
     for l in lines.iter().rev() {
         if let Some(m) = OPTION.captures(l) {
@@ -288,6 +296,62 @@ pub fn parse_options(screen: &str) -> Vec<Choice> {
         && out.iter().enumerate().all(|(i, o)| o.n == out[0].n + i as u32)
         && out.iter().filter(|o| o.selected).count() == 1;
     if ok { out } else { Vec::new() }
+}
+
+/// A picker without numbers (Claude Code's folder trust check): lines in one column, one of them
+/// marked, right above a key hint such as "enter to confirm · esc to cancel". The hint keeps a typed
+/// prompt ("❯ fix it") with lines under it from passing for a picker.
+fn unnumbered_options(lines: &[String]) -> Vec<Choice> {
+    let mut rest: Vec<&str> = lines.iter().map(|l| l.trim_end()).filter(|l| !l.trim().is_empty()).collect();
+    let mut hints = 0;
+    while hints < 2 && rest.last().is_some_and(|l| is_hint(l)) {
+        rest.pop();
+        hints += 1;
+    }
+    if hints == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<Choice> = Vec::new();
+    let mut col = None;
+    for l in rest.iter().rev() {
+        let (c, label, selected) = match MARKED.captures(l) {
+            Some(m) => (m[1].chars().count(), m[2].to_string(), true),
+            None => (l.chars().count() - l.trim_start().chars().count(), l.trim().to_string(), false),
+        };
+        if *col.get_or_insert(c) != c || out.len() == 9 {
+            break;
+        }
+        out.insert(0, Choice { n: 0, label, selected });
+    }
+    for (i, o) in out.iter_mut().enumerate() {
+        o.n = i as u32 + 1;
+    }
+    let ok = out.len() >= 2 && out.iter().filter(|o| o.selected).count() == 1;
+    if ok { out } else { Vec::new() }
+}
+
+fn is_hint(line: &str) -> bool {
+    let l = line.to_lowercase();
+    ["enter", "esc", "navigate"].iter().any(|w| l.contains(w)) && !MARKED.is_match(line)
+}
+
+/// `screen` without the choices at its end, and what follows them: they're listed apart.
+pub fn above_options(screen: &str, options: &[Choice]) -> String {
+    let bare = |l: &str| {
+        let l = l.trim().trim_start_matches(['❯', '›', '>', '▶', '→']).trim_start();
+        let digits = l.len() - l.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let l = if digits > 0 && l[digits..].starts_with(". ") { l[digits + 2..].trim_start() } else { l };
+        l.to_string()
+    };
+    let lines: Vec<&str> = screen.split('\n').collect();
+    let Some(first) = options.first() else { return screen.to_string() };
+    let starts = |i: usize| {
+        bare(lines[i]) == first.label && options.get(1).is_none_or(|o| lines.get(i + 1).is_some_and(|l| bare(l) == o.label))
+    };
+    match (0..lines.len()).rev().find(|&i| starts(i)) {
+        Some(i) => lines[..i].join("\n"),
+        None => screen.to_string(),
+    }
 }
 
 /// The keys that move the selection from the selected choice to `n` and confirm it.
@@ -429,6 +493,25 @@ mod tests {
         assert_eq!(o[1].label, "Yes, and remember this folder");
         assert_eq!(parse_options("Trust this folder?\n\n› 1. Trust and continue\n  2. Back\n\n  enter continue").len(), 2);
         assert!(parse_options("Steps:\n1. build\n2. test\nDone.").is_empty());
+    }
+
+    #[test]
+    fn numbers_a_picker_without_numbers() {
+        let claude = " Quick safety check: Is this a project you created or one you trust?\n\n Security guide\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel";
+        let o = parse_options(claude);
+        assert_eq!(o.iter().map(|o| (o.n, o.label.as_str(), o.selected)).collect::<Vec<_>>(), vec![(1, "No, exit", true), (2, "Yes, I trust this folder", false)]);
+        assert_eq!(option_keys(&o, 2), Some(vec!["down", "enter"]));
+        assert_eq!(above_options(&screen_tail(claude, 40), &o), "Quick safety check: Is this a project you created or one you trust?\nSecurity guide");
+        // A typed prompt with the status lines under it is no picker.
+        assert!(parse_options("❯ fix the tests\n  Est. usage: $0.13\n  ⏵⏵ auto mode on (shift+tab to cycle)").is_empty());
+        assert!(parse_options("Done.\n❯ \n  ? for shortcuts").is_empty());
+    }
+
+    #[test]
+    fn cuts_numbered_choices_from_the_screen() {
+        let s = "Allow edit?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No (esc)\nEsc to cancel";
+        let o = parse_options(s);
+        assert_eq!(above_options(s, &o), "Allow edit?");
     }
 
     #[test]

@@ -1262,14 +1262,7 @@ impl Core {
                 match self.rex.capture(&s.id, &b.id, 80).await {
                     Ok(text) => {
                         let options = rounds::parse_options(&rounds::screen_tail(&text, 40));
-                        let mut screen = rounds::screen_tail(&text, 28);
-                        // The choices are listed below the screen: cut them, and what follows, from it.
-                        if let Some(first) = options.first() {
-                            let mark = format!("{}. {}", first.n, first.label);
-                            if let Some(i) = screen.rfind(&mark) {
-                                screen = screen[..screen[..i].rfind('\n').unwrap_or(0)].to_string();
-                            }
-                        }
+                        let screen = rounds::above_options(&rounds::screen_tail(&text, 28), &options);
                         let _ = self.ui.send(UiMsg::Question { block: b.id.clone(), name, screen, options });
                     }
                     Err(e) => self.err(format!("Couldn't read {name}: {e}")),
